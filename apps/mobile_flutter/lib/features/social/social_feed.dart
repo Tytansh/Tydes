@@ -522,7 +522,8 @@ class TydesDesktopPostWidth extends StatelessWidget {
 bool socialPostUsesPhoneLayout(BuildContext context) =>
     MediaQuery.sizeOf(context).width < 600;
 
-/// Single media follows its natural proportions; carousels supply a fixed ratio.
+/// Single media follows its natural proportions unless its caller reserves a
+/// stable frame. Multi-item carousels always supply a fixed ratio.
 /// Tall originals are contained within the height cap, never cropped.
 class SocialPostMediaFrame extends StatelessWidget {
   const SocialPostMediaFrame({
@@ -798,7 +799,10 @@ class _PostCard extends ConsumerWidget {
             ],
             const SizedBox(height: 12),
             if (post.media.isNotEmpty) ...[
-              SocialPostMediaCarousel(media: post.media),
+              SocialPostMediaCarousel(
+                media: post.media,
+                reserveVideoFrame: isSurfInvite,
+              ),
               const SizedBox(height: 12),
             ],
             if (post.body.isNotEmpty) SocialPostBodyPreview(body: post.body),
@@ -2640,18 +2644,25 @@ class SocialPostMediaCarousel extends StatefulWidget {
     super.key,
     required this.media,
     this.borderRadius = 18,
+    this.reserveVideoFrame = false,
   });
 
   final List<SocialMediaAttachmentModel> media;
   final double borderRadius;
+  // Events must not move their join/chat actions when video metadata arrives.
+  final bool reserveVideoFrame;
 
   // Keep lightweight dimensions when lazy feed rows are disposed/recreated.
   // Bound this session-only cache; never retain controllers or image bytes.
   static final _sizeCache = <String, Size>{};
+  static final _reservedVideoRatios = <String, double>{};
   static const _sizeCacheLimit = 256;
 
   @visibleForTesting
-  static void clearCachedNaturalSizes() => _sizeCache.clear();
+  static void clearCachedNaturalSizes() {
+    _sizeCache.clear();
+    _reservedVideoRatios.clear();
+  }
 
   @override
   State<SocialPostMediaCarousel> createState() =>
@@ -2677,16 +2688,32 @@ class _SocialPostMediaCarouselState extends State<SocialPostMediaCarousel> {
   String _sourceKey(SocialMediaAttachmentModel item) =>
       '${item.id}\u0000${item.url}';
 
+  double _reservedVideoRatio(SocialMediaAttachmentModel item, Size? size) {
+    final key = _sourceKey(item);
+    final cache = SocialPostMediaCarousel._reservedVideoRatios;
+    final ratio = cache.remove(key) ?? size?.aspectRatio ?? 4 / 5;
+    cache[key] = ratio;
+    if (cache.length > SocialPostMediaCarousel._sizeCacheLimit) {
+      cache.remove(cache.keys.first);
+    }
+    return ratio;
+  }
+
   Size? _naturalSize(SocialMediaAttachmentModel item) {
-    final decoded = _naturalSizes[_sourceKey(item)];
+    final key = _sourceKey(item);
+    final decoded = _naturalSizes[key];
     if (decoded != null) return decoded;
+    // Playback's measured dimensions are more reliable than stale upload
+    // metadata, including when a lazy feed row has been recreated.
+    final cached = SocialPostMediaCarousel._sizeCache.remove(key);
+    if (cached != null) {
+      SocialPostMediaCarousel._sizeCache[key] = cached;
+      return cached;
+    }
     final width = item.width;
     final height = item.height;
     if (width == null || height == null || width <= 0 || height <= 0) {
-      final key = _sourceKey(item);
-      final cached = SocialPostMediaCarousel._sizeCache.remove(key);
-      if (cached != null) SocialPostMediaCarousel._sizeCache[key] = cached;
-      return cached;
+      return null;
     }
     return Size(width.toDouble(), height.toDouble());
   }
@@ -2825,17 +2852,22 @@ class _SocialPostMediaCarouselState extends State<SocialPostMediaCarousel> {
     final selected = media[_pageIndex];
     final selectedSize = _naturalSize(selected);
     final multiple = media.length > 1;
+    final reserveVideo =
+        widget.reserveVideoFrame && !multiple && selected.mediaType == 'video';
+    final reservedRatio = reserveVideo
+        ? _reservedVideoRatio(selected, selectedSize)
+        : null;
 
     return SocialPostMediaFrame(
       // Reserve one stage for the whole carousel, including legacy attachments
       // whose dimensions arrive later. Changing slides must not move the feed.
       // Each photo/video remains contained against the black background below.
-      naturalAspectRatio: multiple ? 4 / 5 : selectedSize?.aspectRatio,
-      awaitingDimensions: !multiple && selectedSize == null,
+      naturalAspectRatio: multiple
+          ? 4 / 5
+          : reservedRatio ?? selectedSize?.aspectRatio,
+      awaitingDimensions: !multiple && !reserveVideo && selectedSize == null,
       child: ClipRRect(
-        borderRadius: BorderRadius.circular(
-          phone ? 0 : widget.borderRadius,
-        ),
+        borderRadius: BorderRadius.circular(phone ? 0 : widget.borderRadius),
         child: ColoredBox(
           color: Colors.black,
           child: Stack(
@@ -2868,18 +2900,14 @@ class _SocialPostMediaCarouselState extends State<SocialPostMediaCarousel> {
                       awaitingNaturalSize: _naturalSize(item) == null,
                       onZoomChanged: _zoomChanged,
                       onNaturalSize: (size) => _reportNaturalSize(item, size),
-                      onOpenViewer: phone
-                          ? () => _openViewer(index)
-                          : null,
+                      onOpenViewer: phone ? () => _openViewer(index) : null,
                     );
                   }
                   return PostMediaZoom(
                     key: ValueKey(item.id),
                     onZoomChanged: _zoomChanged,
                     child: GestureDetector(
-                      onTap: phone
-                          ? () => _openViewer(index)
-                          : null,
+                      onTap: phone ? () => _openViewer(index) : null,
                       child: _PostPhoto(
                         url: item.url,
                         awaitingNaturalSize: _naturalSize(item) == null,
@@ -3075,10 +3103,7 @@ class _PostPhotoState extends State<_PostPhoto> {
         // Keep the decoded photo hidden for that intervening frame instead of
         // flashing it in the old loading frame's dimensions.
         if (progress == null && !widget.awaitingNaturalSize) return child;
-        return ColoredBox(
-          color: Theme.of(context).colorScheme.surfaceContainerHighest,
-          child: const Center(child: CircularProgressIndicator(strokeWidth: 2)),
-        );
+        return const _MediaLoadingIndicator(label: 'Loading photo');
       },
       errorBuilder: (context, error, stackTrace) {
         if (_attempt < 2 && !_retryScheduled) _retry(automatic: true);
@@ -3704,10 +3729,7 @@ class _AutoplayVideoPlayerState extends ConsumerState<AutoplayVideoPlayer>
         children: [
           Positioned.fill(
             child: widget.awaitingNaturalSize && !_videoFailed
-                ? const ColoredBox(
-                    color: Color(0xFF07383D),
-                    child: _TydesVideoLoader(compact: true),
-                  )
+                ? const _MediaLoadingIndicator(label: 'Loading video')
                 : readyController != null
                 ? _fittedVideo(readyController)
                 : _videoFailed
@@ -3723,7 +3745,20 @@ class _AutoplayVideoPlayerState extends ConsumerState<AutoplayVideoPlayer>
                     initializing: _initializing,
                   ),
           ),
-          if (!isPlaying &&
+          if (ready &&
+              !widget.awaitingNaturalSize &&
+              readyController!.value.isBuffering &&
+              !_videoFailed)
+            IgnorePointer(
+              child: Semantics(
+                label: 'Loading video',
+                child: const Center(
+                  child: CircularProgressIndicator(strokeWidth: 2),
+                ),
+              ),
+            ),
+          if (ready &&
+              !isPlaying &&
               !_videoFailed &&
               !_initializing &&
               !widget.awaitingNaturalSize)
@@ -3740,19 +3775,6 @@ class _AutoplayVideoPlayerState extends ConsumerState<AutoplayVideoPlayer>
                   ),
                 ),
               ),
-            ),
-          if (!ready &&
-              !_videoFailed &&
-              !_initializing &&
-              !widget.awaitingNaturalSize)
-            const Positioned(
-              bottom: 14,
-              child: _VideoLoadHint(label: 'Auto plays in feed'),
-            ),
-          if (_initializing && !widget.awaitingNaturalSize)
-            const Positioned(
-              bottom: 14,
-              child: _VideoLoadHint(label: 'Loading video...'),
             ),
           if (ready)
             Positioned(
@@ -3811,28 +3833,19 @@ class _AutoplayVideoPlayerState extends ConsumerState<AutoplayVideoPlayer>
   }
 }
 
-class _VideoLoadHint extends StatelessWidget {
-  const _VideoLoadHint({this.label = 'Tap to load video'});
+/// One neutral loading surface for both photos and videos.
+class _MediaLoadingIndicator extends StatelessWidget {
+  const _MediaLoadingIndicator({required this.label});
 
   final String label;
 
   @override
   Widget build(BuildContext context) {
-    return DecoratedBox(
-      decoration: BoxDecoration(
-        color: Colors.black.withValues(alpha: 0.42),
-        borderRadius: BorderRadius.circular(999),
-      ),
-      child: Padding(
-        padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 7),
-        child: Text(
-          label,
-          style: const TextStyle(
-            color: Colors.white,
-            fontSize: 12,
-            fontWeight: FontWeight.w800,
-          ),
-        ),
+    return ColoredBox(
+      color: Theme.of(context).colorScheme.surfaceContainerHighest,
+      child: Semantics(
+        label: label,
+        child: const Center(child: CircularProgressIndicator(strokeWidth: 2)),
       ),
     );
   }
@@ -3849,22 +3862,7 @@ class _VideoPosterFrame extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    final fallback = DecoratedBox(
-      decoration: const BoxDecoration(
-        gradient: LinearGradient(
-          begin: Alignment.topLeft,
-          end: Alignment.bottomRight,
-          stops: [0.0, 0.48, 0.78, 1.0],
-          colors: [
-            Color(0xFF07383D),
-            Color(0xFF087D88),
-            Color(0xFF20BBC0),
-            Color(0xFFF4D277),
-          ],
-        ),
-      ),
-      child: const _TydesVideoLoader(),
-    );
+    const fallback = _MediaLoadingIndicator(label: 'Loading video');
 
     if (thumbnailUrl == null) return fallback;
     return Image.network(
@@ -3877,114 +3875,9 @@ class _VideoPosterFrame extends StatelessWidget {
         if (!synchronous && frame == null) return fallback;
         // Do not leave a repeating loader hidden behind a finished poster.
         if (!initializing) return child;
-        return Stack(
-          fit: StackFit.expand,
-          children: [
-            child,
-            Container(
-              color: const Color(0xFF052F34).withValues(alpha: 0.48),
-              alignment: Alignment.center,
-              child: const _TydesVideoLoader(compact: true),
-            ),
-          ],
-        );
+        return fallback;
       },
       errorBuilder: (context, error, stackTrace) => fallback,
-    );
-  }
-}
-
-class _TydesVideoLoader extends StatefulWidget {
-  const _TydesVideoLoader({this.compact = false});
-
-  final bool compact;
-
-  @override
-  State<_TydesVideoLoader> createState() => _TydesVideoLoaderState();
-}
-
-class _TydesVideoLoaderState extends State<_TydesVideoLoader>
-    with SingleTickerProviderStateMixin {
-  late final AnimationController _controller;
-  late final Animation<double> _scale;
-  late final Animation<double> _opacity;
-
-  @override
-  void initState() {
-    super.initState();
-    _controller = AnimationController(
-      vsync: this,
-      duration: const Duration(milliseconds: 1250),
-    )..repeat(reverse: true);
-    final curve = CurvedAnimation(parent: _controller, curve: Curves.easeInOut);
-    _scale = Tween<double>(begin: 0.94, end: 1.03).animate(curve);
-    _opacity = Tween<double>(begin: 0.72, end: 1).animate(curve);
-  }
-
-  @override
-  void dispose() {
-    _controller.dispose();
-    super.dispose();
-  }
-
-  @override
-  Widget build(BuildContext context) {
-    final logoSize = widget.compact ? 46.0 : 72.0;
-    final ringSize = widget.compact ? 62.0 : 94.0;
-    return Semantics(
-      label: 'TYDES video loading',
-      child: Center(
-        child: ScaleTransition(
-          scale: _scale,
-          child: FadeTransition(
-            opacity: _opacity,
-            child: SizedBox.square(
-              dimension: ringSize,
-              child: Stack(
-                alignment: Alignment.center,
-                children: [
-                  Positioned.fill(
-                    child: CircularProgressIndicator(
-                      strokeWidth: widget.compact ? 2.4 : 3,
-                      color: const Color(0xFFF7DD8E),
-                      backgroundColor: Colors.white.withValues(alpha: 0.28),
-                    ),
-                  ),
-                  Container(
-                    padding: EdgeInsets.all(widget.compact ? 5 : 7),
-                    decoration: BoxDecoration(
-                      color: Colors.white.withValues(alpha: 0.94),
-                      borderRadius: BorderRadius.circular(
-                        widget.compact ? 15 : 22,
-                      ),
-                      boxShadow: [
-                        BoxShadow(
-                          color: const Color(
-                            0xFF052F34,
-                          ).withValues(alpha: 0.26),
-                          blurRadius: 22,
-                          offset: const Offset(0, 9),
-                        ),
-                      ],
-                    ),
-                    child: ClipRRect(
-                      borderRadius: BorderRadius.circular(
-                        widget.compact ? 11 : 17,
-                      ),
-                      child: Image.asset(
-                        'assets/branding/tydes-wave-blue-256.png',
-                        width: logoSize,
-                        height: logoSize,
-                        fit: BoxFit.cover,
-                      ),
-                    ),
-                  ),
-                ],
-              ),
-            ),
-          ),
-        ),
-      ),
     );
   }
 }
