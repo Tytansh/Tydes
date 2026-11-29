@@ -122,6 +122,8 @@ Future<void> _show(
   double scale = 1,
   ThemeData? theme,
   ScrollController? scrollController,
+  bool forecastLoading = false,
+  bool tideLoading = false,
 }) async {
   tester.view.physicalSize = size;
   tester.view.devicePixelRatio = 1;
@@ -141,16 +143,81 @@ Future<void> _show(
           controller: scrollController,
           child: Padding(
             padding: const EdgeInsets.all(16),
-            child: ProForecastPanel(forecast: forecast, tide: tide ?? _tides()),
+            child: ProForecastPanel(
+              forecast: forecast,
+              tide: tide ?? _tides(),
+              forecastLoading: forecastLoading,
+              tideLoading: tideLoading,
+            ),
           ),
         ),
       ),
     ),
   );
-  await tester.pumpAndSettle();
+  if (forecastLoading || tideLoading) {
+    await tester.pump();
+  } else {
+    await tester.pumpAndSettle();
+  }
 }
 
+Rect _panelRect(WidgetTester tester, String heading) => tester.getRect(
+  find.ancestor(of: find.text(heading), matching: find.byType(Container)).first,
+);
+
 void main() {
+  for (final size in [const Size(390, 844), const Size(1440, 1000)]) {
+    testWidgets('full-width tide outlook follows forecast desk at $size', (
+      tester,
+    ) async {
+      await _show(tester, _forecast(), size: size);
+
+      final desk = _panelRect(tester, 'Read the swell. Time your session.');
+      final tide = _panelRect(tester, 'Tide outlook');
+      final waves = _panelRect(tester, 'Wave & swell height');
+      final wind = _panelRect(tester, 'Wind & gusts');
+      final breakdown = _panelRect(tester, 'Swell breakdown');
+      final data = _panelRect(tester, 'KNOW YOUR DATA');
+
+      expect(tide.left, closeTo(desk.left, .01));
+      expect(tide.width, closeTo(desk.width, .01));
+      expect(tide.top, closeTo(desk.bottom + 14, .01));
+      expect(waves.top, closeTo(tide.bottom + 14, .01));
+      expect(wind.top, greaterThanOrEqualTo(tide.bottom + 14));
+      expect(breakdown.top, greaterThan(waves.bottom));
+      expect(breakdown.top, greaterThan(wind.bottom));
+      expect(data.top, greaterThan(breakdown.bottom));
+      expect(tester.takeException(), isNull);
+    });
+  }
+
+  for (final loading in [false, true]) {
+    testWidgets('tide stays below unavailable desk with loading=$loading', (
+      tester,
+    ) async {
+      await _show(
+        tester,
+        DetailedForecastModel.unavailable('uluwatu'),
+        forecastLoading: loading,
+        tideLoading: loading,
+      );
+      final desk = _panelRect(
+        tester,
+        loading ? 'Loading hourly outlook' : 'Hourly outlook unavailable',
+      );
+      final tide = _panelRect(tester, 'Tide outlook');
+      expect(tide.top, closeTo(desk.bottom + 14, .01));
+      expect(tide.width, closeTo(desk.width, .01));
+      expect(find.byKey(const ValueKey('wave-swell-chart')), findsNothing);
+      if (loading) {
+        expect(find.text('Loading tide predictions'), findsOneWidget);
+      } else {
+        expect(find.text('High · 08:00'), findsOneWidget);
+      }
+      expect(tester.takeException(), isNull);
+    });
+  }
+
   for (final dayCount in [5, 10]) {
     testWidgets(
       'selected day projection stays bounded for ${dayCount * 24} hours',

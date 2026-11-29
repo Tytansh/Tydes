@@ -370,6 +370,13 @@ class _ProForecastPanelState extends State<ProForecastPanel> {
           ),
         ),
         const SizedBox(height: 14),
+        _TidePanel(
+          tide: widget.tide,
+          forecast: forecast,
+          day: selectedDay,
+          loading: widget.tideLoading,
+        ),
+        const SizedBox(height: 14),
         LayoutBuilder(
           builder: (context, constraints) {
             final charts = [
@@ -499,13 +506,6 @@ class _ProForecastPanelState extends State<ProForecastPanel> {
               ),
             ],
           ),
-        ),
-        const SizedBox(height: 14),
-        _TidePanel(
-          tide: widget.tide,
-          forecast: forecast,
-          day: selectedDay,
-          loading: widget.tideLoading,
         ),
         const SizedBox(height: 14),
         _Panel(

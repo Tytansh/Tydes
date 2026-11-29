@@ -522,7 +522,7 @@ class TydesDesktopPostWidth extends StatelessWidget {
 bool socialPostUsesPhoneLayout(BuildContext context) =>
     MediaQuery.sizeOf(context).width < 600;
 
-/// Media follows the selected attachment's proportions at every screen size.
+/// Single media follows its natural proportions; carousels supply a fixed ratio.
 /// Tall originals are contained within the height cap, never cropped.
 class SocialPostMediaFrame extends StatelessWidget {
   const SocialPostMediaFrame({
@@ -2824,10 +2824,14 @@ class _SocialPostMediaCarouselState extends State<SocialPostMediaCarousel> {
     final phone = socialPostUsesPhoneLayout(context);
     final selected = media[_pageIndex];
     final selectedSize = _naturalSize(selected);
+    final multiple = media.length > 1;
 
     return SocialPostMediaFrame(
-      naturalAspectRatio: selectedSize?.aspectRatio,
-      awaitingDimensions: selectedSize == null,
+      // Reserve one stage for the whole carousel, including legacy attachments
+      // whose dimensions arrive later. Changing slides must not move the feed.
+      // Each photo/video remains contained against the black background below.
+      naturalAspectRatio: multiple ? 4 / 5 : selectedSize?.aspectRatio,
+      awaitingDimensions: !multiple && selectedSize == null,
       child: ClipRRect(
         borderRadius: BorderRadius.circular(
           phone ? 0 : widget.borderRadius,

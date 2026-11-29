@@ -720,7 +720,7 @@ void main() {
     },
   );
 
-  _mediaTest('desktop carousel changes ratio and caps tall slides at 650px', (
+  _mediaTest('desktop carousel keeps one frame and caps tall slides at 650px', (
     tester,
     videos,
   ) async {
@@ -740,7 +740,7 @@ void main() {
         }),
     ];
     await _show(tester, width: 1400, type: 'video', media: attachments);
-    expect(tester.getSize(find.byType(PageView)), const Size(636, 357.75));
+    expect(tester.getSize(find.byType(PageView)), const Size(636, 650));
     await tester.drag(find.byType(PageView), const Offset(-600, 0));
     for (var frame = 0; frame < 10; frame++) {
       await tester.pump(const Duration(milliseconds: 100));
@@ -776,7 +776,7 @@ void main() {
     },
   );
 
-  _mediaTest('selected phone slide adopts its own proportions after swiping', (
+  _mediaTest('phone carousel keeps the same proportions after swiping', (
     tester,
     videos,
   ) async {
@@ -798,7 +798,7 @@ void main() {
     await _show(tester, width: 390, type: 'video', media: attachments);
     expect(
       tester.getSize(find.byType(PageView)).aspectRatio,
-      closeTo(16 / 9, .00001),
+      closeTo(4 / 5, .00001),
     );
     await tester.drag(find.byType(PageView), const Offset(-330, 0));
     for (var frame = 0; frame < 10; frame++) {
@@ -811,7 +811,7 @@ void main() {
     );
     expect(
       tester.getSize(find.byType(PageView)).aspectRatio,
-      closeTo(9 / 16, .00001),
+      closeTo(4 / 5, .00001),
     );
   });
 
