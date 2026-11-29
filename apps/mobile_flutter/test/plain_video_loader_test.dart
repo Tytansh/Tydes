@@ -221,6 +221,13 @@ void main() {
       await tester.pump(const Duration(milliseconds: 20));
     }
     expect(find.byType(CircularProgressIndicator), findsNothing);
+    // A stalled/paused player must not paint its play icon over the loader.
+    videos.streams[0]!.add(
+      VideoEvent(
+        eventType: VideoEventType.isPlayingStateUpdate,
+        isPlaying: false,
+      ),
+    );
     videos.streams[0]!.add(
       VideoEvent(eventType: VideoEventType.bufferingStart),
     );
@@ -229,6 +236,7 @@ void main() {
     final circle = find.byType(CircularProgressIndicator);
     expect(circle, findsOneWidget);
     expect(tester.widget<CircularProgressIndicator>(circle).strokeWidth, 2);
+    expect(find.byIcon(Icons.play_arrow_rounded), findsNothing);
     expect(
       find.byWidgetPredicate(
         (widget) => widget is Image && widget.image is AssetImage,

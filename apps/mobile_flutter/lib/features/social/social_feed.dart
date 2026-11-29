@@ -3686,6 +3686,7 @@ class _AutoplayVideoPlayerState extends ConsumerState<AutoplayVideoPlayer>
     final ready = controller?.value.isInitialized ?? false;
     final readyController = ready ? controller : null;
     final isPlaying = readyController?.value.isPlaying ?? false;
+    final buffering = readyController?.value.isBuffering ?? false;
     final soundOn =
         soundEnabled && (!_soundNeedsGesture || _soundGestureAuthorized);
     final videoBody = GestureDetector(
@@ -3747,7 +3748,7 @@ class _AutoplayVideoPlayerState extends ConsumerState<AutoplayVideoPlayer>
           ),
           if (ready &&
               !widget.awaitingNaturalSize &&
-              readyController!.value.isBuffering &&
+              buffering &&
               !_videoFailed)
             IgnorePointer(
               child: Semantics(
@@ -3758,6 +3759,7 @@ class _AutoplayVideoPlayerState extends ConsumerState<AutoplayVideoPlayer>
               ),
             ),
           if (ready &&
+              !buffering &&
               !isPlaying &&
               !_videoFailed &&
               !_initializing &&
