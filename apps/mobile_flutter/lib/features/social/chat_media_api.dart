@@ -13,9 +13,11 @@ extension _ChatCancellation on CancelToken {
   }
 }
 
-final chatMediaApiProvider = Provider(
-  (ref) => ChatMediaApi(ref.watch(directMessageApiProvider)),
-);
+final chatMediaApiProvider = Provider((ref) {
+  final api = ChatMediaApi(ref.watch(directMessageApiProvider));
+  ref.onDispose(api.clearAccessCache);
+  return api;
+});
 
 class ChatMediaCapabilities {
   const ChatMediaCapabilities({
@@ -50,25 +52,158 @@ class ChatMediaCapabilities {
 }
 
 class ChatMediaApi {
-  ChatMediaApi(this.accounts, {Dio? uploadDio})
-    : uploads =
-          uploadDio ??
-          Dio(
-            BaseOptions(
-              connectTimeout: const Duration(seconds: 30),
-              sendTimeout: const Duration(minutes: 10),
-              receiveTimeout: const Duration(minutes: 2),
-              followRedirects: false,
-            ),
-          );
+  ChatMediaApi(
+    this.accounts, {
+    Dio? uploadDio,
+    DateTime Function()? now,
+    Future<void> Function(Duration)? retryDelay,
+  }) : _now = now ?? DateTime.now,
+       _retryDelay = retryDelay ?? Future<void>.delayed,
+       uploads =
+           uploadDio ??
+           Dio(
+             BaseOptions(
+               connectTimeout: const Duration(seconds: 30),
+               sendTimeout: const Duration(minutes: 10),
+               receiveTimeout: const Duration(minutes: 2),
+               followRedirects: false,
+             ),
+           );
   final DirectMessageApi accounts;
   final Dio uploads;
+  final DateTime Function() _now;
+  final Future<void> Function(Duration) _retryDelay;
+  DirectMessageSession? _leaseAccount;
+  int _leaseGeneration = 0;
+  final _leases = <(String, String, String), _ChatAccessLease>{};
+  final _pending = <(String, String, String), Future<Map<String, dynamic>>>{};
+
+  /// Memory-only capabilities, never persisted, shared across accounts, or
+  /// retained past the server's signed expiry. Reusing the exact URL lets
+  /// Flutter reuse decoded images instead of downloading them on every reopen.
+  void clearAccessCache() {
+    _leaseGeneration++;
+    _leaseAccount = null;
+    _leases.clear();
+    _pending.clear();
+  }
+
+  Future<Map<String, dynamic>> resolveAccess(
+    String owner,
+    String type,
+    String conversationId,
+    String attachmentId, {
+    bool forceRefresh = false,
+  }) async {
+    final connected = await _retryTransient(
+      () => session(owner, type, conversationId),
+    );
+    await connected.account.ensureCurrent();
+    if (connected.account.ownerId != owner ||
+        connected.type != type ||
+        connected.conversationId != conversationId) {
+      throw StateError('Your conversation changed. Reopen it to continue.');
+    }
+    if (!identical(_leaseAccount, connected.account)) {
+      clearAccessCache();
+      _leaseAccount = connected.account;
+    }
+    final key = (type, conversationId, attachmentId);
+    final now = _now().toUtc();
+    _leases.removeWhere((_, lease) => !now.isBefore(lease.reuseUntil));
+    if (forceRefresh) _leases.remove(key);
+    final cached = _leases.remove(key);
+    if (cached != null && !forceRefresh) {
+      _leases[key] = cached;
+      await connected.account.ensureCurrent();
+      return Map<String, dynamic>.of(cached.data);
+    }
+    final existing = _pending[key];
+    if (existing != null) {
+      final result = await existing;
+      await connected.account.ensureCurrent();
+      return Map<String, dynamic>.of(result);
+    }
+    final generation = _leaseGeneration;
+    late final Future<Map<String, dynamic>> request;
+    request = () async {
+      try {
+        final result = await _retryTransient(
+          () => connected.access(attachmentId),
+        );
+        await connected.account.ensureCurrent();
+        if (result['id'] != attachmentId ||
+            result['url'] is! String ||
+            Uri.tryParse(result['url'] as String)?.isScheme('https') != true) {
+          throw StateError('Private media access was not confirmed.');
+        }
+        final expires = DateTime.tryParse(
+          result['expires_at'] is String ? result['expires_at'] as String : '',
+        );
+        // The URL remains short-lived even when a provider accidentally sends
+        // a distant expiry. Leave 30 seconds to start loading before expiry.
+        final maximum = _now().toUtc().add(const Duration(minutes: 4));
+        final expiryGuard = expires?.toUtc().subtract(
+          const Duration(seconds: 30),
+        );
+        final reuseUntil = expiryGuard == null || maximum.isBefore(expiryGuard)
+            ? maximum
+            : expiryGuard;
+        if (expires != null &&
+            generation == _leaseGeneration &&
+            identical(_leaseAccount, connected.account) &&
+            identical(_pending[key], request) &&
+            _now().toUtc().isBefore(reuseUntil)) {
+          _leases[key] = _ChatAccessLease(Map.of(result), reuseUntil);
+          while (_leases.length > 96) {
+            _leases.remove(_leases.keys.first);
+          }
+        }
+        return result;
+      } finally {
+        if (identical(_pending[key], request)) _pending.remove(key);
+      }
+    }();
+    _pending[key] = request;
+    return Map<String, dynamic>.of(await request);
+  }
+
+  Future<T> _retryTransient<T>(Future<T> Function() operation) async {
+    try {
+      return await operation();
+    } on DioException catch (error) {
+      final code = error.response?.statusCode;
+      final transient = switch (error.type) {
+        DioExceptionType.connectionTimeout ||
+        DioExceptionType.sendTimeout ||
+        DioExceptionType.receiveTimeout ||
+        DioExceptionType.connectionError => true,
+        DioExceptionType.badResponse =>
+          code == 408 ||
+              code == 500 ||
+              code == 502 ||
+              code == 503 ||
+              code == 504,
+        _ => false,
+      };
+      if (!transient) rethrow;
+      await _retryDelay(const Duration(milliseconds: 250));
+      return operation();
+    }
+  }
+
   Future<ChatMediaSession> session(
     String owner,
     String type,
     String id,
   ) async =>
       ChatMediaSession(await accounts.openSession(owner), uploads, type, id);
+}
+
+class _ChatAccessLease {
+  const _ChatAccessLease(this.data, this.reuseUntil);
+  final Map<String, dynamic> data;
+  final DateTime reuseUntil;
 }
 
 class ChatMediaSession {

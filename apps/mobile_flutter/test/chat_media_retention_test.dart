@@ -96,20 +96,32 @@ class _MediaApi extends ChatMediaApi {
   _MediaApi() : super(_InboxApi());
   final accessReads = <String, int>{};
   final failures = <String>{};
+  final mediaAccounts = <String, _InboxSession>{};
   @override
   Future<ChatMediaSession> session(
     String owner,
     String type,
     String id,
-  ) async => _MediaSession(this, owner, type, id);
+  ) async => _MediaSession(
+    this,
+    mediaAccounts.putIfAbsent(owner, () => _InboxSession(owner)),
+    owner,
+    type,
+    id,
+  );
   String scope(String owner, String thread, String id) => '$owner/$thread/$id';
   int reads(String id, {String owner = 'alice', String thread = 'thread'}) =>
       accessReads[scope(owner, thread, id)] ?? 0;
 }
 
 class _MediaSession extends ChatMediaSession {
-  _MediaSession(this.api, this.owner, String type, this.thread)
-    : super(_InboxSession(owner), Dio(), type, thread);
+  _MediaSession(
+    this.api,
+    DirectMessageSession account,
+    this.owner,
+    String type,
+    this.thread,
+  ) : super(account, Dio(), type, thread);
   final _MediaApi api;
   final String owner, thread;
   @override
@@ -335,7 +347,7 @@ void main() {
     }
   });
 
-  testWidgets('an expired attachment retry reloads only its own lease', (
+  testWidgets('opening a cached attachment does not reload other photos', (
     tester,
   ) async {
     final harness = _Harness();
@@ -355,22 +367,10 @@ void main() {
       await _pump(tester);
       await tester.tap(_bubble('received-photo'));
       await _pump(tester);
-      expect(
-        find.descendant(
-          of: _bubble('received-photo'),
-          matching: find.text('Reload attachment'),
-        ),
-        findsOneWidget,
-      );
-      harness.media.failures.remove(scope);
-      await tester.tap(
-        find.descendant(
-          of: _bubble('received-photo'),
-          matching: find.text('Reload attachment'),
-        ),
-      );
+      expect(find.byType(Dialog), findsOneWidget);
+      await tester.tap(find.byTooltip('Close media'));
       await _pump(tester);
-      expect(harness.media.reads('received-photo'), 4);
+      expect(harness.media.reads('received-photo'), 1);
       expect(harness.media.reads('second-photo'), 1);
       expect(tester.state(_bubble('second-photo')), same(second));
       expect(tester.takeException(), isNull);

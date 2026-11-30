@@ -126,25 +126,17 @@ class HomePage extends ConsumerWidget {
               )
             : null,
         actions: [
-          InboxUnreadBadge(
+          InboxHeaderAction(
             count: inboxCounts.messages,
-            // Badge defaults extend above the entire IconButton. Inset the
-            // pill so enlarged unread text stays inside the toolbar too.
-            offset: const Offset(0, 4),
-            child: IconButton(
-              tooltip: 'Messages',
-              onPressed: () => context.push('/messages'),
-              icon: const Icon(Icons.mail_outline_rounded),
-            ),
+            tooltip: 'Messages',
+            onPressed: () => context.push('/messages'),
+            icon: const Icon(Icons.mail_outline_rounded),
           ),
-          InboxUnreadBadge(
+          InboxHeaderAction(
             count: inboxCounts.notifications,
-            offset: const Offset(0, 4),
-            child: IconButton(
-              tooltip: 'Notifications',
-              onPressed: () => context.push('/notifications'),
-              icon: const Icon(Icons.notifications_none_rounded),
-            ),
+            tooltip: 'Notifications',
+            onPressed: () => context.push('/notifications'),
+            icon: const Icon(Icons.notifications_none_rounded),
           ),
           if (MediaQuery.sizeOf(context).width >= 600)
             user.maybeWhen(

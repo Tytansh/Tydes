@@ -452,20 +452,38 @@ class ChatMediaBubble extends ConsumerStatefulWidget {
 class _ChatMediaBubbleState extends ConsumerState<ChatMediaBubble> {
   late Future<Map<String, dynamic>> _access;
   int _generation = 0;
+  int _imageRevision = 0;
   bool _renewed = false;
-  Future<Map<String, dynamic>> _load() async {
+  bool _openingViewer = false;
+  String get _scope =>
+      '${widget.ownerId}\u0000${widget.conversationType}\u0000${widget.conversationId}\u0000${widget.attachment.id}\u0000${widget.attachment.mediaType}';
+
+  Future<Map<String, dynamic>> _load({bool forceRefresh = false}) async {
     final owner = widget.ownerId;
     final type = widget.conversationType;
     final conversation = widget.conversationId;
     final attachment = widget.attachment.id;
-    final session = await ref
+    return ref
         .read(chatMediaApiProvider)
-        .session(owner, type, conversation);
-    return session.access(attachment);
+        .resolveAccess(
+          owner,
+          type,
+          conversation,
+          attachment,
+          forceRefresh: forceRefresh,
+        );
   }
 
-  Future<Map<String, dynamic>> _builderAccess() {
-    final access = _load();
+  Future<Map<String, dynamic>> _builderAccess({bool forceRefresh = false}) {
+    final generation = _generation;
+    final access = _load(forceRefresh: forceRefresh).then((data) {
+      if (forceRefresh && mounted && generation == _generation) {
+        // A new lease can have the same URL when signed twice in one second.
+        // Re-resolve a failed Image stream once the renewal has completed.
+        _imageRevision++;
+      }
+      return data;
+    });
     // A renewal can fail before the next frame attaches FutureBuilder. Observe
     // that error immediately, while preserving the original future so the
     // builder still receives it and renders its explicit retry state.
@@ -489,23 +507,33 @@ class _ChatMediaBubbleState extends ConsumerState<ChatMediaBubble> {
         old.attachment.mediaType != widget.attachment.mediaType) {
       _generation++;
       _renewed = false;
+      _openingViewer = false;
       _access = _builderAccess();
     }
   }
 
-  void _refresh() {
+  void _refresh({bool resetRenewal = true}) {
+    if (!mounted) return;
     setState(() {
       _generation++;
-      _access = _builderAccess();
+      if (resetRenewal) _renewed = false;
+      _access = _builderAccess(forceRefresh: true);
     });
   }
 
   Future<void> _open() async {
+    if (_openingViewer) return;
+    _openingViewer = true;
+    final openingScope = _scope;
+    final openingGeneration = _generation;
     try {
-      final generation = _generation;
+      final generation = openingGeneration;
+      final scope = _scope;
       final owner = widget.ownerId;
       final mediaType = widget.attachment.mediaType;
-      final access = await _load(); // Always get fresh, authorized viewer URLs.
+      // A still-valid, account-scoped lease can serve both preview and viewer.
+      // Expired leases are renewed by the resolver, not on every tap/rebuild.
+      final access = await _load();
       if (!mounted || generation != _generation) return;
       await showDialog<void>(
         context: context,
@@ -538,6 +566,14 @@ class _ChatMediaBubbleState extends ConsumerState<ChatMediaBubble> {
                         ChatVideoViewer(
                           url: access['url'] as String,
                           fallbackUrl: access['fallback_url'] as String?,
+                          renewAccess: () {
+                            if (!mounted ||
+                                generation != _generation ||
+                                scope != _scope) {
+                              throw StateError('Your conversation changed.');
+                            }
+                            return _load(forceRefresh: true);
+                          },
                         )
                       else
                         PostMediaZoom(
@@ -573,7 +609,13 @@ class _ChatMediaBubbleState extends ConsumerState<ChatMediaBubble> {
         ),
       );
     } catch (_) {
-      if (mounted) _refresh();
+      if (mounted &&
+          openingScope == _scope &&
+          openingGeneration == _generation) {
+        _refresh();
+      }
+    } finally {
+      if (openingScope == _scope) _openingViewer = false;
     }
   }
 
@@ -594,10 +636,13 @@ class _ChatMediaBubbleState extends ConsumerState<ChatMediaBubble> {
     }
     return _CompactPrivateMediaFrame(
       child: FutureBuilder<Map<String, dynamic>>(
-        key: ValueKey(_generation),
+        // Retain the decoded image while renewing a URL in the same private
+        // context, but never carry it to another account/thread/attachment.
+        key: ValueKey(_scope),
         future: _access,
         builder: (context, state) {
-          if (state.hasError) {
+          if (state.hasError &&
+              state.connectionState != ConnectionState.waiting) {
             return Center(
               child: TextButton.icon(
                 style: TextButton.styleFrom(foregroundColor: Colors.white),
@@ -628,23 +673,41 @@ class _ChatMediaBubbleState extends ConsumerState<ChatMediaBubble> {
                   if (!video || thumbnail != null)
                     Image.network(
                       thumbnail ?? data['url'] as String,
+                      key: ValueKey((_scope, _imageRevision)),
                       headers: !kIsWeb && video
                           ? const {'Referer': 'https://tydes.io/'}
                           : null,
                       fit: BoxFit.contain,
                       cacheWidth: 840,
+                      gaplessPlayback: true,
                       frameBuilder: _privateImageFrame,
                       errorBuilder: (_, _, _) {
                         if (!_renewed) {
                           _renewed = true;
+                          final generation = _generation;
+                          final scope = _scope;
                           WidgetsBinding.instance.addPostFrameCallback((_) {
-                            if (mounted) _refresh();
+                            if (mounted &&
+                                generation == _generation &&
+                                scope == _scope) {
+                              _refresh(resetRenewal: false);
+                            }
                           });
+                          return const Center(
+                            child: CircularProgressIndicator(
+                              strokeWidth: 2,
+                              color: Colors.white70,
+                            ),
+                          );
                         }
-                        return const Center(
-                          child: Icon(
-                            Icons.broken_image_outlined,
-                            color: Colors.white70,
+                        return Center(
+                          child: TextButton.icon(
+                            style: TextButton.styleFrom(
+                              foregroundColor: Colors.white,
+                            ),
+                            onPressed: _refresh,
+                            icon: const Icon(Icons.refresh),
+                            label: const Text('Reload attachment'),
                           ),
                         );
                       },
@@ -712,9 +775,15 @@ Widget _privateImageFrame(
 /// Chat videos never autoplay. Explicit play is muted; leaving/covering the
 /// viewer immediately pauses/mutes, including late initialization/play calls.
 class ChatVideoViewer extends StatefulWidget {
-  const ChatVideoViewer({super.key, required this.url, this.fallbackUrl});
+  const ChatVideoViewer({
+    super.key,
+    required this.url,
+    this.fallbackUrl,
+    this.renewAccess,
+  });
   final String url;
   final String? fallbackUrl;
+  final Future<Map<String, dynamic>> Function()? renewAccess;
   @override
   State<ChatVideoViewer> createState() => _ChatVideoViewerState();
 }
@@ -723,6 +792,10 @@ class _ChatVideoViewerState extends State<ChatVideoViewer>
     with WidgetsBindingObserver {
   VideoPlayerController? _controller;
   bool _foreground = true, _visible = true, _failed = false, _fallback = false;
+  bool _lastPlaying = false;
+  double _lastVolume = 0;
+  bool _renewedLease = false;
+  String? _renewedUrl, _renewedFallback;
   int _generation = 0;
   @override
   void initState() {
@@ -733,14 +806,18 @@ class _ChatVideoViewerState extends State<ChatVideoViewer>
 
   Future<void> _load() async {
     final generation = ++_generation;
+    final url = _renewedUrl ?? widget.url;
+    final fallbackUrl = _renewedUrl == null
+        ? widget.fallbackUrl
+        : _renewedFallback;
     final source = videoPlaybackSources(
-      url: widget.url,
-      fallbackUrl: widget.fallbackUrl,
+      url: url,
+      fallbackUrl: fallbackUrl,
       isWeb: kIsWeb,
       supportsNativeHls: kIsWeb && nativeHlsPlaybackSupported(),
     );
     final controller = VideoPlayerController.networkUrl(
-      Uri.parse(_fallback ? widget.fallbackUrl! : source.primary),
+      Uri.parse(_fallback ? fallbackUrl! : source.primary),
       // Native players do not have a browser page to supply the public-site
       // referrer required by the private CDN's direct-file protection.
       httpHeaders: kIsWeb ? const {} : const {'Referer': 'https://tydes.io/'},
@@ -748,18 +825,35 @@ class _ChatVideoViewerState extends State<ChatVideoViewer>
     _controller = controller;
     try {
       await controller.setVolume(0);
-      await controller.initialize();
+      await controller.initialize().timeout(const Duration(seconds: 20));
       if (!mounted || generation != _generation) return;
+      _lastPlaying = controller.value.isPlaying;
+      _lastVolume = controller.value.volume;
       controller.addListener(_changed);
       setState(() {});
     } catch (_) {
       if (!mounted || generation != _generation) return;
-      await controller.dispose();
-      if (!_fallback &&
-          widget.fallbackUrl != null &&
-          widget.fallbackUrl != source.primary) {
+      if (identical(_controller, controller)) _controller = null;
+      // Native player teardown can itself wait for platform creation. Do not
+      // leave the attachment spinner blocked behind that cleanup.
+      unawaited(controller.dispose().catchError((Object _) {}));
+      if (!_fallback && fallbackUrl != null && fallbackUrl != source.primary) {
         _fallback = true;
         _load();
+      } else if (!_renewedLease && widget.renewAccess != null) {
+        _renewedLease = true;
+        try {
+          final access = await widget.renewAccess!();
+          if (!mounted || generation != _generation) return;
+          _renewedUrl = access['url'] as String;
+          _renewedFallback = access['fallback_url'] as String?;
+          _fallback = false;
+          _load();
+        } catch (_) {
+          if (mounted && generation == _generation) {
+            setState(() => _failed = true);
+          }
+        }
       } else {
         setState(() => _failed = true);
       }
@@ -767,7 +861,22 @@ class _ChatVideoViewerState extends State<ChatVideoViewer>
   }
 
   void _changed() {
-    if (mounted) setState(() {});
+    final controller = _controller;
+    if (!mounted || controller == null) return;
+    final value = controller.value;
+    if (value.hasError) {
+      if (!_failed) {
+        setState(() => _failed = true);
+        _silence();
+      }
+      return;
+    }
+    // Chat has no progress counter to repaint. Position/buffer updates should
+    // not rebuild the entire private video viewer on every playback tick.
+    if (_lastPlaying == value.isPlaying && _lastVolume == value.volume) return;
+    _lastPlaying = value.isPlaying;
+    _lastVolume = value.volume;
+    setState(() {});
   }
 
   void _silence() {

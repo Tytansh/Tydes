@@ -91,3 +91,71 @@ class InboxUnreadBadge extends StatelessWidget {
     child: child,
   );
 }
+
+/// A toolbar action owns the complete unread pill, not an overflowing badge
+/// anchored to a platform-density-dependent [IconButton] box.
+class InboxHeaderAction extends StatelessWidget {
+  const InboxHeaderAction({
+    super.key,
+    required this.count,
+    required this.tooltip,
+    required this.icon,
+    required this.onPressed,
+  });
+
+  final int count;
+  final String tooltip;
+  final Widget icon;
+  final VoidCallback onPressed;
+
+  @override
+  Widget build(BuildContext context) {
+    final scheme = Theme.of(context).colorScheme;
+    return SizedBox.square(
+      dimension: 48,
+      child: IconButton(
+        tooltip: tooltip,
+        onPressed: onPressed,
+        padding: EdgeInsets.zero,
+        constraints: const BoxConstraints.tightFor(width: 48, height: 48),
+        iconSize: 48,
+        icon: SizedBox.square(
+          dimension: 48,
+          child: Stack(
+            children: [
+              Positioned.fill(
+                child: Center(
+                  child: IconTheme.merge(
+                    data: const IconThemeData(size: 24),
+                    child: icon,
+                  ),
+                ),
+              ),
+              if (count > 0)
+                PositionedDirectional(
+                  top: 2,
+                  bottom: 0,
+                  start: 0,
+                  end: 0,
+                  child: IgnorePointer(
+                    child: FittedBox(
+                      fit: BoxFit.scaleDown,
+                      alignment: AlignmentDirectional.topEnd,
+                      child: Badge(
+                        backgroundColor: scheme.error,
+                        textColor: scheme.onError,
+                        label: Text(
+                          '$count',
+                          key: ValueKey('unread-count-$count'),
+                        ),
+                      ),
+                    ),
+                  ),
+                ),
+            ],
+          ),
+        ),
+      ),
+    );
+  }
+}

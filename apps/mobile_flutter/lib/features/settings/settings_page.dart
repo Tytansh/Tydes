@@ -20,6 +20,7 @@ import '../alerts/alert_state.dart';
 import '../social/direct_messages_page.dart';
 import '../social/notifications_page.dart';
 import '../social/inbox_badges.dart';
+import '../social/chat_media_api.dart';
 import '../social/social_feed.dart';
 import '../social/social_profile.dart';
 import '../spots/spot_detail_page.dart';
@@ -105,6 +106,7 @@ class SettingsPage extends ConsumerWidget {
           ref.read(inboxForegroundAccountProvider.notifier).state = null;
           ref.invalidate(inboxUnreadCountsProvider);
           ref.invalidate(directMessageThreadsProvider);
+          ref.invalidate(chatMediaApiProvider);
           ref.invalidate(socialNotificationsProvider);
           ref.invalidate(alertsProvider);
           ref.invalidate(meProvider);
@@ -163,6 +165,7 @@ class SettingsPage extends ConsumerWidget {
           ref.read(inboxForegroundAccountProvider.notifier).state = null;
           ref.invalidate(inboxUnreadCountsProvider);
           ref.invalidate(directMessageThreadsProvider);
+          ref.invalidate(chatMediaApiProvider);
           ref.invalidate(socialNotificationsProvider);
           ref.invalidate(alertsProvider);
           ref.invalidate(meProvider);

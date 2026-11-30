@@ -126,6 +126,15 @@ class JsonDirectMessageRepository:
                 return None
             return _visible_thread(thread, user_id)
 
+    def get_media_context(self, thread_id: str, user_id: str) -> dict | None:
+        """Read membership/consent without copying the conversation's media history."""
+        with self._state() as state:
+            thread = state["threads"].get(thread_id)
+            if thread is None or user_id not in thread["participants"]:
+                return None
+            return deepcopy({key: thread[key] for key in
+                             ("id", "user_a", "user_b", "participants")})
+
     def attachment_message_exists(self, thread_id: str, user_id: str, message_id: str, attachment_id: str) -> bool:
         with self._state() as state:
             thread = state["threads"].get(thread_id)
@@ -361,6 +370,24 @@ class PostgresDirectMessageRepository:
         with self.social._connect() as connection:
             return self._get(connection, thread_id, user_id)
 
+    def get_media_context(self, thread_id: str, user_id: str) -> dict | None:
+        """Attachment authorization needs no unread aggregate or message bodies."""
+        with self.social._connect() as connection:
+            row = connection.execute("""SELECT t.id, t.user_a, t.user_b
+                FROM direct_message_threads t
+                JOIN direct_message_participants p ON p.thread_id=t.id
+                WHERE t.id=%s AND p.user_id=%s""", (thread_id, user_id)).fetchone()
+            if row is None:
+                return None
+            participants = connection.execute("""SELECT user_id, accepted, declined
+                FROM direct_message_participants WHERE thread_id=%s""", (thread_id,)).fetchall()
+        return {
+            **dict(row),
+            "participants": {item["user_id"]: {
+                "accepted": item["accepted"], "declined": item["declined"],
+            } for item in participants},
+        }
+
     def attachment_message_exists(self, thread_id: str, user_id: str, message_id: str, attachment_id: str) -> bool:
         with self.social._connect() as connection:
             row = connection.execute("""SELECT EXISTS (
@@ -544,15 +571,16 @@ class DirectMessageService:
             raise HTTPException(status_code=404, detail="Conversation unavailable.")
         return peer
 
-    def _authorized(self, user: User, thread_id: str) -> tuple[dict, User]:
-        thread = self.repository.get_thread(thread_id, user.id)
+    def _authorized(self, user: User, thread_id: str, *, media_context: bool = False) -> tuple[dict, User]:
+        reader = self.repository.get_media_context if media_context else self.repository.get_thread
+        thread = reader(thread_id, user.id)
         if thread is None:
             raise HTTPException(status_code=404, detail="Conversation not found.")
         peer_id = thread["user_b"] if thread["user_a"] == user.id else thread["user_a"]
         return thread, self._peer(user, peer_id)
 
     def authorize_media(self, user: User, thread_id: str) -> tuple[dict, User]:
-        thread, peer = self._authorized(user, thread_id)
+        thread, peer = self._authorized(user, thread_id, media_context=True)
         if not user.email_verified:
             raise HTTPException(status_code=403, detail="Verify your email before sharing media.")
         if any(not participant.get("accepted") or participant.get("declined") for participant in thread["participants"].values()):

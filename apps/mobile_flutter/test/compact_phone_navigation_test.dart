@@ -254,7 +254,11 @@ void main() {
                   ),
                 );
                 expect(pill, findsOneWidget);
-                final pillRect = tester.getRect(pill);
+                final pillBox = tester.renderObject<RenderBox>(pill);
+                final pillRect = MatrixUtils.transformRect(
+                  pillBox.getTransformTo(null),
+                  Offset.zero & pillBox.size,
+                );
                 expect(
                   pillRect.top,
                   greaterThanOrEqualTo(barRect.top),

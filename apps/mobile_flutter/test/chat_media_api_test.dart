@@ -58,7 +58,7 @@ ResponseBody _empty(int status, [Map<String, List<String>>? headers]) =>
     ResponseBody.fromString('', status, headers: headers);
 
 class _Fixture {
-  _Fixture() {
+  _Fixture({DateTime Function()? now}) {
     accountTransport = _Transport((call) {
       final request = call.options;
       if (request.path == '/users/me') {
@@ -108,6 +108,7 @@ class _Fixture {
         return response;
       }
       if (request.path.endsWith('/access')) {
+        if (accessHandler != null) return accessHandler!(call);
         return _json(
           accessResponse ??
               {
@@ -136,6 +137,8 @@ class _Fixture {
       ),
       uploadDio: Dio(BaseOptions(followRedirects: false))
         ..httpClientAdapter = uploadTransport,
+      now: now,
+      retryDelay: (_) async {},
     );
   }
 
@@ -150,6 +153,7 @@ class _Fixture {
   Map<String, dynamic>? accessResponse;
   FutureOr<ResponseBody> Function(_Call)? completionHandler;
   FutureOr<ResponseBody> Function(_Call)? uploadHandler;
+  FutureOr<ResponseBody> Function(_Call)? accessHandler;
   Future<ChatMediaSession> session([String type = 'direct']) =>
       api.session('alice', type, 'conversation-a');
 }
@@ -624,6 +628,334 @@ void main() {
         fixture.accessResponse = bad;
         await expectLater(session.access('private-upload'), throwsStateError);
       }
+    },
+  );
+
+  test(
+    'access leases reuse exact URLs and remain conversation scoped',
+    () async {
+      final fixture = _Fixture(now: () => DateTime.utc(2030));
+      Future<Map<String, dynamic>> read(String type, String thread) =>
+          fixture.api.resolveAccess('alice', type, thread, 'private-upload');
+      final first = await read('direct', 'conversation-a');
+      first['url'] = 'https://changed.invalid/never-cache-caller-mutations';
+      final second = await read('direct', 'conversation-a');
+      expect(second['url'], contains('private-r2.fixture.invalid'));
+      expect(
+        fixture.accountTransport.calls.where(
+          (c) => c.options.path.endsWith('/access'),
+        ),
+        hasLength(1),
+      );
+      await read('direct', 'conversation-b');
+      await read('event', 'conversation-a');
+      expect(
+        fixture.accountTransport.calls.where(
+          (c) => c.options.path.endsWith('/access'),
+        ),
+        hasLength(3),
+      );
+    },
+  );
+
+  test('concurrent bubbles and viewers share one access request', () async {
+    final fixture = _Fixture(now: () => DateTime.utc(2030));
+    final gate = Completer<ResponseBody>();
+    final started = Completer<void>();
+    fixture.accessHandler = (_) {
+      if (!started.isCompleted) started.complete();
+      return gate.future;
+    };
+    Future<Map<String, dynamic>> read({bool force = false}) =>
+        fixture.api.resolveAccess(
+          'alice',
+          'direct',
+          'conversation-a',
+          'private-upload',
+          forceRefresh: force,
+        );
+    final first = read();
+    await started.future;
+    final second = read();
+    final third = read(force: true);
+    gate.complete(
+      _json({
+        'id': 'private-upload',
+        'media_type': 'photo',
+        'url': 'https://private-r2.fixture.invalid/one-lease',
+        'expires_at': '2030-01-01T00:05:00Z',
+      }),
+    );
+    final results = await Future.wait([first, second, third]);
+    expect(results.map((row) => row['url']).toSet(), hasLength(1));
+    expect(
+      fixture.accountTransport.calls.where(
+        (c) => c.options.path.endsWith('/access'),
+      ),
+      hasLength(1),
+    );
+  });
+
+  test('forced renewal replaces a valid lease instead of reusing it', () async {
+    final fixture = _Fixture(now: () => DateTime.utc(2030));
+    var reads = 0;
+    fixture.accessHandler = (_) => _json({
+      'id': 'private-upload',
+      'media_type': 'photo',
+      'url': 'https://private-r2.fixture.invalid/lease-${++reads}',
+      'expires_at': '2030-01-01T00:05:00Z',
+    });
+    final first = await fixture.api.resolveAccess(
+      'alice',
+      'direct',
+      'conversation-a',
+      'private-upload',
+    );
+    final renewed = await fixture.api.resolveAccess(
+      'alice',
+      'direct',
+      'conversation-a',
+      'private-upload',
+      forceRefresh: true,
+    );
+    final reused = await fixture.api.resolveAccess(
+      'alice',
+      'direct',
+      'conversation-a',
+      'private-upload',
+    );
+    expect(first['url'], isNot(renewed['url']));
+    expect(reused['url'], renewed['url']);
+    expect(reads, 2);
+  });
+
+  test('lease reuse is capped and stops before signed URL expiry', () async {
+    var now = DateTime.utc(2030);
+    final fixture = _Fixture(now: () => now);
+    Future<Map<String, dynamic>> read() => fixture.api.resolveAccess(
+      'alice',
+      'direct',
+      'conversation-a',
+      'private-upload',
+    );
+    await read();
+    now = now.add(const Duration(minutes: 3, seconds: 59));
+    await read();
+    expect(
+      fixture.accountTransport.calls.where(
+        (c) => c.options.path.endsWith('/access'),
+      ),
+      hasLength(1),
+    );
+    now = now.add(const Duration(seconds: 2));
+    await read();
+    expect(
+      fixture.accountTransport.calls.where(
+        (c) => c.options.path.endsWith('/access'),
+      ),
+      hasLength(2),
+    );
+    fixture.api.clearAccessCache();
+    fixture.accessResponse = {
+      'id': 'private-upload',
+      'url': 'https://private-r2.fixture.invalid/expiring',
+      'expires_at': now.add(const Duration(seconds: 20)).toIso8601String(),
+    };
+    await read();
+    await read();
+    expect(
+      fixture.accountTransport.calls.where(
+        (c) => c.options.path.endsWith('/access'),
+      ),
+      hasLength(4),
+    );
+  });
+
+  test(
+    'one transient access failure retries then caches the confirmed result',
+    () async {
+      final fixture = _Fixture(now: () => DateTime.utc(2030));
+      var reads = 0;
+      fixture.accessHandler = (_) => ++reads == 1
+          ? _json({'detail': 'Temporarily unavailable'}, 503)
+          : _json({
+              'id': 'private-upload',
+              'url': 'https://private-r2.fixture.invalid/recovered',
+              'expires_at': '2030-01-01T00:05:00Z',
+            });
+      await fixture.api.resolveAccess(
+        'alice',
+        'direct',
+        'conversation-a',
+        'private-upload',
+      );
+      await fixture.api.resolveAccess(
+        'alice',
+        'direct',
+        'conversation-a',
+        'private-upload',
+      );
+      expect(reads, 2);
+    },
+  );
+
+  for (final code in [401, 403, 404, 429]) {
+    test('private access does not retry or cache a $code denial', () async {
+      final fixture = _Fixture(now: () => DateTime.utc(2030));
+      var reads = 0;
+      fixture.accessHandler = (_) {
+        reads++;
+        return _json({'detail': 'Access denied'}, code);
+      };
+      await expectLater(
+        fixture.api.resolveAccess(
+          'alice',
+          'direct',
+          'conversation-a',
+          'private-upload',
+        ),
+        throwsA(isA<DioException>()),
+      );
+      expect(reads, 1);
+      fixture.accessHandler = null;
+      await fixture.api.resolveAccess(
+        'alice',
+        'direct',
+        'conversation-a',
+        'private-upload',
+      );
+      expect(
+        fixture.accountTransport.calls.where(
+          (c) => c.options.path.endsWith('/access'),
+        ),
+        hasLength(2),
+      );
+    });
+  }
+
+  test('signing out cannot reuse a cached private media URL', () async {
+    final fixture = _Fixture(now: () => DateTime.utc(2030));
+    await fixture.api.resolveAccess(
+      'alice',
+      'direct',
+      'conversation-a',
+      'private-upload',
+    );
+    fixture.memory.token = null;
+    await expectLater(
+      fixture.api.resolveAccess(
+        'alice',
+        'direct',
+        'conversation-a',
+        'private-upload',
+      ),
+      throwsStateError,
+    );
+    expect(
+      fixture.accountTransport.calls.where(
+        (c) => c.options.path.endsWith('/access'),
+      ),
+      hasLength(1),
+    );
+  });
+
+  test(
+    'account changes reject late access and isolate the new account lease',
+    () async {
+      final fixture = _Fixture(now: () => DateTime.utc(2030));
+      final gate = Completer<ResponseBody>();
+      final started = Completer<void>();
+      fixture.accessHandler = (call) {
+        if (call.options.headers['Authorization'] == 'Bearer alice-token') {
+          if (!started.isCompleted) started.complete();
+          return gate.future;
+        }
+        return _json({
+          'id': 'private-upload',
+          'url': 'https://private-r2.fixture.invalid/bob',
+          'expires_at': '2030-01-01T00:05:00Z',
+        });
+      };
+      final old = fixture.api.resolveAccess(
+        'alice',
+        'direct',
+        'conversation-a',
+        'private-upload',
+      );
+      final oldRejected = expectLater(old, throwsStateError);
+      await started.future;
+      fixture.memory.token = 'bob-token';
+      final current = await fixture.api.resolveAccess(
+        'bob',
+        'direct',
+        'conversation-a',
+        'private-upload',
+      );
+      gate.complete(
+        _json({
+          'id': 'private-upload',
+          'url': 'https://private-r2.fixture.invalid/alice',
+          'expires_at': '2030-01-01T00:05:00Z',
+        }),
+      );
+      await oldRejected;
+      final cached = await fixture.api.resolveAccess(
+        'bob',
+        'direct',
+        'conversation-a',
+        'private-upload',
+      );
+      expect(cached['url'], current['url']);
+      expect(cached['url'], contains('/bob'));
+      expect(
+        fixture.accountTransport.calls.where(
+          (c) => c.options.path.endsWith('/access'),
+        ),
+        hasLength(2),
+      );
+    },
+  );
+
+  test(
+    'clearing memory invalidates an in-flight lease for later reuse',
+    () async {
+      final fixture = _Fixture(now: () => DateTime.utc(2030));
+      final gate = Completer<ResponseBody>();
+      final started = Completer<void>();
+      fixture.accessHandler = (_) {
+        if (!started.isCompleted) started.complete();
+        return gate.future;
+      };
+      final pending = fixture.api.resolveAccess(
+        'alice',
+        'direct',
+        'conversation-a',
+        'private-upload',
+      );
+      await started.future;
+      fixture.api.clearAccessCache();
+      gate.complete(
+        _json({
+          'id': 'private-upload',
+          'url': 'https://private-r2.fixture.invalid/old',
+          'expires_at': '2030-01-01T00:05:00Z',
+        }),
+      );
+      await pending;
+      fixture.accessHandler = null;
+      final fresh = await fixture.api.resolveAccess(
+        'alice',
+        'direct',
+        'conversation-a',
+        'private-upload',
+      );
+      expect(fresh['url'], isNot(contains('/old')));
+      expect(
+        fixture.accountTransport.calls.where(
+          (c) => c.options.path.endsWith('/access'),
+        ),
+        hasLength(2),
+      );
     },
   );
 }

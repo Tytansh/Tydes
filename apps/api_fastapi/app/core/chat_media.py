@@ -62,12 +62,16 @@ def _require_provider(media_type: str) -> None:
         raise HTTPException(503, "Private attachments are not available for this media type yet.")
 
 
-def authorize_context(user: User, scope_type: str, scope_id: str, *, sender_user_id: str | None = None) -> None:
+def authorize_context(user: User, scope_type: str, scope_id: str, *, sender_user_id: str | None = None):
     if not user.email_verified or user.banned:
         raise HTTPException(403, "Verify your email before using private attachments.")
     if scope_type == "direct":
         from app.core.direct_messages import get_direct_message_service
-        get_direct_message_service().authorize_media(user, scope_id)
+        service = get_direct_message_service()
+        service.authorize_media(user, scope_id)
+        # Only the current access() call may reuse this completed membership,
+        # consent, verification and block check. Never retain it across requests.
+        return service
     elif scope_type == "event":
         from app.core.store import store
         with store.request_user_context(user):
@@ -340,13 +344,15 @@ def cancel(user: User, identifier: str) -> dict:
 
 
 def access(user: User, identifier: str, scope_type: str, scope_id: str) -> dict:
-    authorize_context(user, scope_type, scope_id)
+    authorized_direct = authorize_context(user, scope_type, scope_id)
     row = _reservation(identifier)
     if (row.scope_type != scope_type or row.scope_id != scope_id
             or row.status != "used" or row.message_id is None):
         raise HTTPException(404, "Attachment not found in this conversation.")
-    authorize_context(user, scope_type, scope_id, sender_user_id=row.user_id)
-    if not _message_exists(user, row):
+    if scope_type != "direct":
+        # Event access also checks blocks against the actual attachment sender.
+        authorize_context(user, scope_type, scope_id, sender_user_id=row.user_id)
+    if not _message_exists(user, row, authorized_direct):
         raise HTTPException(404, "Attachment message is no longer available.")
     _require_provider(row.media_type)
     if row.media_type == "video":
@@ -375,8 +381,13 @@ def access(user: User, identifier: str, scope_type: str, scope_id: str) -> dict:
         raise HTTPException(503, "Private attachment access is temporarily unavailable.") from error
 
 
-def _message_exists(user: User, row: UploadReservation) -> bool:
+def _message_exists(user: User, row: UploadReservation, authorized_direct=None) -> bool:
     if row.scope_type == "direct":
+        if authorized_direct is not None:
+            # Scope, actor and durable message membership are still checked on
+            # every access. Avoid reading/authenticating the same thread again.
+            return authorized_direct.repository.attachment_message_exists(
+                row.scope_id, user.id, row.message_id, row.id)
         from app.core.direct_messages import get_direct_message_service
         return get_direct_message_service().attachment_message_exists(user, row.scope_id, row.message_id, row.id)
     from app.core.store import store

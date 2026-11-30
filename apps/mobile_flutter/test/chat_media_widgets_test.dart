@@ -9,6 +9,7 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:image_picker/image_picker.dart';
 import 'package:image/image.dart' as raster;
+import 'package:video_player/video_player.dart';
 import 'package:video_player_platform_interface/video_player_platform_interface.dart';
 import 'package:mobile_flutter/core/network/chat_media_models.dart';
 import 'package:mobile_flutter/core/network/api_models.dart';
@@ -20,6 +21,9 @@ import 'package:mobile_flutter/features/social/direct_message_api.dart';
 import 'auth_session_test.dart' show MemorySessions;
 
 class _VideoPlatform extends VideoPlayerPlatform {
+  _VideoPlatform({this.initialize = true, this.initializeAfter = 0});
+  final bool initialize;
+  final int initializeAfter;
   final events = <int, StreamController<VideoEvent>>{};
   final playing = <int>{};
   final volumes = <int, double>{};
@@ -30,14 +34,16 @@ class _VideoPlatform extends VideoPlayerPlatform {
   Future<int?> createWithOptions(VideoCreationOptions options) async {
     sources.add(options.dataSource);
     final id = events.length;
-    events[id] = StreamController<VideoEvent>()
-      ..add(
+    events[id] = StreamController<VideoEvent>();
+    if (initialize && id >= initializeAfter) {
+      events[id]!.add(
         VideoEvent(
           eventType: VideoEventType.initialized,
           duration: const Duration(seconds: 2),
           size: const Size(640, 360),
         ),
       );
+    }
     return id;
   }
 
@@ -86,19 +92,15 @@ class _MediaApi extends ChatMediaApi {
   ) async => fake;
 }
 
+class _CurrentMediaAccount extends DirectMessageSession {
+  _CurrentMediaAccount()
+    : super(Dio(), MemorySessions(), 'alice', 'current-test-session');
+  @override
+  Future<void> ensureCurrent() async {}
+}
+
 class _MediaSession extends ChatMediaSession {
-  _MediaSession()
-    : super(
-        DirectMessageSession(
-          Dio(),
-          MemorySessions(),
-          'alice',
-          'old-test-session',
-        ),
-        Dio(),
-        'direct',
-        'thread',
-      );
+  _MediaSession() : super(_CurrentMediaAccount(), Dio(), 'direct', 'thread');
   ChatMediaCapabilities caps = const ChatMediaCapabilities(
     enabled: true,
     photosEnabled: true,
@@ -121,6 +123,10 @@ class _MediaSession extends ChatMediaSession {
           'media_type': videoAccess ? 'video' : 'photo',
           'url':
               'https://private.example.invalid/$id.${videoAccess ? 'mp4' : 'png'}',
+          'expires_at': DateTime.now()
+              .toUtc()
+              .add(const Duration(minutes: 5))
+              .toIso8601String(),
           if (videoThumbnail)
             'thumbnail_url':
                 'https://private.example.invalid/$id-thumbnail.png',
@@ -695,7 +701,7 @@ void main() {
   );
 
   _mediaWidgetTest(
-    'immediately failed viewer renewal renders retry without an uncaught error',
+    'opening a valid private preview reuses its lease even if access API is offline',
     (tester) async {
       _stubImages(_rasterPhoto(80, 40));
       final session = _MediaSession();
@@ -710,25 +716,28 @@ void main() {
           matching: find.byType(InkWell),
         ),
       );
+      await tester.pump();
+      await tester.runAsync(
+        () async => Future<void>.delayed(const Duration(milliseconds: 30)),
+      );
       await tester.pumpAndSettle();
       expect(tester.takeException(), isNull);
-      expect(find.text('Reload attachment'), findsOneWidget);
-      expect(session.accessReads, 3);
-
-      session.failAccess = false;
-      await tester.tap(find.text('Reload attachment'));
-      await tester.pump();
-      await tester.pump();
-      await _decodedImage(tester);
+      expect(find.byType(Dialog), findsOneWidget);
+      expect(find.byType(Image), findsNWidgets(2));
+      expect(session.accessReads, 1);
       expect(find.text('Reload attachment'), findsNothing);
-      expect(session.accessReads, 4);
+      await tester.tap(find.byTooltip('Close media'));
+      await tester.pumpAndSettle();
+      expect(find.byType(Image), findsOneWidget);
+      expect(session.accessReads, 1);
       expect(tester.takeException(), isNull);
     },
   );
 
-  testWidgets(
+  _mediaWidgetTest(
     'private thumbnail and viewer hide while account change is pending',
     (tester) async {
+      _stubImages(_rasterPhoto(80, 40));
       Completer<UserProfile>? replacement;
       final container = ProviderContainer(
         overrides: [
@@ -759,9 +768,20 @@ void main() {
           ),
         ),
       );
-      await tester.pumpAndSettle();
+      await tester.pump();
+      await tester.pump();
+      await _decodedImage(tester);
       expect(find.byType(Image), findsOneWidget);
-      await tester.tap(find.byType(InkWell));
+      await tester.tap(
+        find.descendant(
+          of: find.byType(ChatMediaBubble),
+          matching: find.byType(InkWell),
+        ),
+      );
+      await tester.pump();
+      await tester.runAsync(
+        () async => Future<void>.delayed(const Duration(milliseconds: 30)),
+      );
       await tester.pumpAndSettle();
       expect(find.byType(Image), findsNWidgets(2));
       replacement = Completer<UserProfile>();
@@ -892,6 +912,122 @@ void main() {
     await tester.pumpWidget(const SizedBox());
     await tester.pump();
   });
+  testWidgets('private video buffer ticks do not rebuild the viewer', (
+    tester,
+  ) async {
+    final previous = VideoPlayerPlatform.instance;
+    final platform = _VideoPlatform();
+    VideoPlayerPlatform.instance = platform;
+    addTearDown(() => VideoPlayerPlatform.instance = previous);
+    await tester.pumpWidget(
+      const MaterialApp(
+        home: Scaffold(
+          body: ChatVideoViewer(
+            url: 'https://private.example.invalid/video.mp4',
+          ),
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+    final player = tester.widget<VideoPlayer>(find.byType(VideoPlayer));
+    for (var tick = 1; tick <= 4; tick++) {
+      platform.events[0]!.add(
+        VideoEvent(
+          eventType: VideoEventType.bufferingUpdate,
+          buffered: [DurationRange(Duration.zero, Duration(seconds: tick))],
+        ),
+      );
+      await tester.pump();
+      expect(
+        tester.widget<VideoPlayer>(find.byType(VideoPlayer)),
+        same(player),
+      );
+    }
+    expect(platform.playing, isEmpty);
+    expect(tester.takeException(), isNull);
+    await tester.pumpWidget(const SizedBox());
+    await tester.pump();
+  });
+
+  testWidgets('private video initialization has a bounded wait', (
+    tester,
+  ) async {
+    final previous = VideoPlayerPlatform.instance;
+    final platform = _VideoPlatform(initialize: false);
+    VideoPlayerPlatform.instance = platform;
+    addTearDown(() => VideoPlayerPlatform.instance = previous);
+    await tester.pumpWidget(
+      const MaterialApp(
+        home: Scaffold(
+          body: ChatVideoViewer(
+            url: 'https://private.example.invalid/slow.mp4',
+          ),
+        ),
+      ),
+    );
+    await tester.pump();
+    await tester.pump();
+    expect(find.byType(CircularProgressIndicator), findsOneWidget);
+    await tester.pump(const Duration(seconds: 21));
+    for (var frame = 0; frame < 5; frame++) {
+      await tester.pump();
+    }
+    expect(find.byType(CircularProgressIndicator), findsNothing);
+    expect(
+      find.text('Video unavailable. Close and reopen to retry.'),
+      findsOneWidget,
+    );
+    expect(platform.playing, isEmpty);
+    expect(tester.takeException(), isNull);
+    await tester.pumpWidget(const SizedBox());
+    await tester.pump();
+  });
+
+  testWidgets(
+    'a failed private video can renew its lease once without reopening',
+    (tester) async {
+      final previous = VideoPlayerPlatform.instance;
+      final platform = _VideoPlatform(initializeAfter: 1);
+      VideoPlayerPlatform.instance = platform;
+      addTearDown(() => VideoPlayerPlatform.instance = previous);
+      var renewals = 0;
+      await tester.pumpWidget(
+        MaterialApp(
+          home: Scaffold(
+            body: ChatVideoViewer(
+              url: 'https://private.example.invalid/old.mp4',
+              renewAccess: () async {
+                renewals++;
+                return {'url': 'https://private.example.invalid/renewed.mp4'};
+              },
+            ),
+          ),
+        ),
+      );
+      await tester.pump();
+      await tester.pump();
+      await tester.pump(const Duration(seconds: 21));
+      for (var frame = 0; frame < 6; frame++) {
+        await tester.pump();
+      }
+      expect(renewals, 1);
+      expect(platform.sources, hasLength(2));
+      expect(
+        platform.sources.last.uri,
+        'https://private.example.invalid/renewed.mp4',
+      );
+      expect(find.byTooltip('Play video'), findsOneWidget);
+      expect(
+        find.text('Video unavailable. Close and reopen to retry.'),
+        findsNothing,
+      );
+      expect(platform.playing, isEmpty);
+      expect(platform.volumes.values, everyElement(0));
+      expect(tester.takeException(), isNull);
+      await tester.pumpWidget(const SizedBox());
+      await tester.pump();
+    },
+  );
   testWidgets(
     'mutual consent prevents picking but leaves text messaging available',
     (tester) async {

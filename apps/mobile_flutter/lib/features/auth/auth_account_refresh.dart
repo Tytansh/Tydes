@@ -6,6 +6,7 @@ import '../../core/network/spot_catalog_provider.dart';
 import '../alerts/alert_state.dart';
 import '../home/home_page.dart';
 import '../social/direct_messages_page.dart';
+import '../social/chat_media_api.dart';
 import '../social/inbox_badges.dart';
 import '../social/notifications_page.dart';
 import '../social/social_profile.dart';
@@ -18,6 +19,7 @@ void refreshAuthenticatedAccount(WidgetRef ref) {
   ref.read(inboxForegroundAccountProvider.notifier).state = null;
   ref.invalidate(inboxUnreadCountsProvider);
   ref.invalidate(directMessageThreadsProvider);
+  ref.invalidate(chatMediaApiProvider);
   ref.invalidate(socialNotificationsProvider);
   ref.invalidate(alertsProvider);
   ref.invalidate(meProvider);
