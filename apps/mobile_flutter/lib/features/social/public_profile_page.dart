@@ -639,10 +639,7 @@ class _PublicProfilePostCard extends StatelessWidget {
             ],
             const SizedBox(height: 12),
             if (post.media.isNotEmpty) ...[
-              SocialPostMediaCarousel(
-                media: post.media,
-                reserveVideoFrame: isEvent,
-              ),
+              SocialPostMediaCarousel(media: post.media),
               const SizedBox(height: 12),
             ],
             if (post.body.isNotEmpty) SocialPostBodyPreview(body: post.body),

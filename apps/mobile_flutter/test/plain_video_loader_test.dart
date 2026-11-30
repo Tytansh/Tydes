@@ -4,7 +4,10 @@ import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:mobile_flutter/core/network/api_models.dart';
+import 'package:mobile_flutter/core/network/demo_seed.dart';
+import 'package:mobile_flutter/features/home/home_page.dart' show meProvider;
 import 'package:mobile_flutter/features/social/social_feed.dart';
+import 'package:mobile_flutter/features/social/social_profile.dart';
 import 'package:video_player/video_player.dart';
 import 'package:video_player_platform_interface/video_player_platform_interface.dart';
 
@@ -65,6 +68,7 @@ Future<void> _pumpPlayer(
   ThemeData? theme,
   Widget? child,
   double width = 390,
+  List<Override> providerOverrides = const [],
 }) async {
   tester.view.physicalSize = Size(width, 932);
   tester.view.devicePixelRatio = 1;
@@ -72,7 +76,10 @@ Future<void> _pumpPlayer(
   addTearDown(tester.view.resetDevicePixelRatio);
   await tester.pumpWidget(
     ProviderScope(
-      overrides: [videoSoundEnabledProvider.overrideWith((_) => false)],
+      overrides: [
+        videoSoundEnabledProvider.overrideWith((_) => false),
+        ...providerOverrides,
+      ],
       child: MaterialApp(
         theme: theme,
         home: Scaffold(
@@ -287,85 +294,133 @@ void main() {
       await tester.pumpWidget(const SizedBox.shrink());
     });
 
-    for (final declaredSize in [null, const Size(1600, 900)]) {
-      testWidgets(
-        'event video reserves one frame with metadata=$declaredSize at $width',
-        (tester) async {
-          final attachment = SocialMediaAttachmentModel.fromJson({
-            'id': 'reserved-event-video',
-            'media_type': 'video',
-            'url': 'https://video.example.invalid/reserved-event.mp4',
-            'thumbnail_url': '',
-            if (declaredSize != null) 'width': declaredSize.width.toInt(),
-            if (declaredSize != null) 'height': declaredSize.height.toInt(),
-          });
-          await _pumpPlayer(
-            tester,
-            width: width,
-            child: TydesDesktopPostWidth(
-              child: SocialPostMediaCarousel(
-                reserveVideoFrame: true,
-                media: [attachment],
-              ),
-            ),
-          );
-          final before = tester.getRect(find.byType(PageView));
-          expect(before.height, greaterThan(120));
-          _expectPlainSpinner(tester);
-          videos.initialize(0, size: const Size(900, 1600));
-          for (var frame = 0; frame < 8; frame++) {
-            await tester.pump(const Duration(milliseconds: 20));
-          }
-          expect(tester.getRect(find.byType(PageView)), before);
-          final video = find.byType(VideoPlayer);
-          expect(video, findsOneWidget);
-          final fitted = find.ancestor(
-            of: video,
-            matching: find.byType(FittedBox),
-          );
-          expect(tester.widget<FittedBox>(fitted.first).fit, BoxFit.contain);
-          expect(
-            find.ancestor(
-              of: video,
-              matching: find.byWidgetPredicate(
-                (widget) =>
-                    widget is ColoredBox && widget.color == Colors.black,
-              ),
-            ),
-            findsWidgets,
-          );
-          expect(find.byType(CircularProgressIndicator), findsNothing);
-          expect(tester.takeException(), isNull);
-          await tester.pumpWidget(const SizedBox.shrink());
-          await _pumpPlayer(
-            tester,
-            width: width,
-            child: TydesDesktopPostWidth(
-              child: SocialPostMediaCarousel(
-                reserveVideoFrame: true,
-                media: [attachment],
-              ),
-            ),
-          );
-          expect(
-            tester.getRect(find.byType(PageView)),
-            before,
-            reason: 'Lazy remount must keep the event\'s reserved frame.',
-          );
-          _expectPlainSpinner(tester);
-          videos.initialize(
-            videos.streams.keys.last,
-            size: const Size(900, 1600),
-          );
-          for (var frame = 0; frame < 8; frame++) {
-            await tester.pump(const Duration(milliseconds: 20));
-          }
-          expect(tester.getRect(find.byType(PageView)), before);
-          expect(find.byType(CircularProgressIndicator), findsNothing);
-          expect(tester.takeException(), isNull);
-          await tester.pumpWidget(const SizedBox.shrink());
-        },
-      );
+    for (final naturalSize in [const Size(1600, 900), const Size(900, 1600)]) {
+      for (final knownSize in [true, false]) {
+        testWidgets(
+          'event and regular posts share natural $naturalSize sizing, known=$knownSize at $width',
+          (tester) async {
+            Size? regularFrame;
+            Size? regularLoadingFrame;
+            for (final postType in [
+              'general',
+              'surf_plan',
+              'looking_for_buddy',
+            ]) {
+              final post = SocialPostModel.fromJson({
+                'id': 'natural-$postType',
+                'user_id': DemoSeed.me.id,
+                'author_name': 'Media author',
+                'post_type': postType,
+                'visibility': 'public',
+                'body': 'Natural video frame',
+                'created_at': '2026-11-30T00:00:00Z',
+                'media': [
+                  {
+                    'id': 'natural-$postType-video',
+                    'media_type': 'video',
+                    'url': 'https://video.example.invalid/$postType.mp4',
+                    'thumbnail_url': '',
+                    if (knownSize) 'width': naturalSize.width.toInt(),
+                    if (knownSize) 'height': naturalSize.height.toInt(),
+                  },
+                ],
+              });
+              final overrides = [
+                meProvider.overrideWith((_) async => DemoSeed.me),
+                currentViewerProvider.overrideWith((_) async => DemoSeed.me),
+                travelFeedPostsProvider.overrideWith((_) async => [post]),
+                travelFeedSpotsProvider.overrideWith((_) async => []),
+                socialEngagementHydrationProvider.overrideWith((_) async {}),
+                socialRelationshipHydrationProvider.overrideWith((_) async {}),
+              ];
+              const postFeed = TravelFeedSection(
+                compact: true,
+                showHeader: false,
+              );
+              await _pumpPlayer(
+                tester,
+                width: width,
+                child: postFeed,
+                providerOverrides: overrides,
+              );
+              final loadingFrame = tester.getSize(find.byType(PageView));
+              regularLoadingFrame ??= loadingFrame;
+              expect(
+                loadingFrame,
+                regularLoadingFrame,
+                reason:
+                    'Events must use the same initial frame as regular posts.',
+              );
+              if (!knownSize) expect(loadingFrame.height, 120);
+              _expectPlainSpinner(tester);
+              videos.initialize(videos.streams.keys.last, size: naturalSize);
+              for (var frame = 0; frame < 8; frame++) {
+                await tester.pump(const Duration(milliseconds: 20));
+              }
+              final decodedFrame = tester.getSize(find.byType(PageView));
+              regularFrame ??= decodedFrame;
+              expect(
+                decodedFrame,
+                regularFrame,
+                reason:
+                    'A single event video must not keep a taller reserved stage.',
+              );
+              expect(
+                tester
+                    .widget<SocialPostMediaFrame>(
+                      find.byType(SocialPostMediaFrame),
+                    )
+                    .naturalAspectRatio,
+                closeTo(naturalSize.aspectRatio, .00001),
+              );
+              if (knownSize) expect(decodedFrame, loadingFrame);
+              if (naturalSize.width > naturalSize.height) {
+                expect(
+                  decodedFrame.width / decodedFrame.height,
+                  closeTo(16 / 9, .00001),
+                  reason:
+                      'Landscape event videos must not be letterboxed inside a portrait frame.',
+                );
+              }
+              final video = find.byType(VideoPlayer);
+              expect(video, findsOneWidget);
+              final fitted = find.ancestor(
+                of: video,
+                matching: find.byType(FittedBox),
+              );
+              expect(
+                tester.widget<FittedBox>(fitted.first).fit,
+                BoxFit.contain,
+              );
+              expect(find.byType(CircularProgressIndicator), findsNothing);
+              expect(tester.takeException(), isNull);
+              await tester.pumpWidget(const SizedBox.shrink());
+              await _pumpPlayer(
+                tester,
+                width: width,
+                child: postFeed,
+                providerOverrides: overrides,
+              );
+              expect(
+                tester.getSize(find.byType(PageView)),
+                decodedFrame,
+                reason:
+                    'Lazy remount should retain measured dimensions, not a guessed event ratio.',
+              );
+              expect(
+                tester
+                    .widget<SocialPostMediaFrame>(
+                      find.byType(SocialPostMediaFrame),
+                    )
+                    .naturalAspectRatio,
+                closeTo(naturalSize.aspectRatio, .00001),
+              );
+              expect(tester.takeException(), isNull);
+              await tester.pumpWidget(const SizedBox.shrink());
+            }
+          },
+        );
+      }
     }
 
     testWidgets('corrected single-video dimensions survive remount at $width', (

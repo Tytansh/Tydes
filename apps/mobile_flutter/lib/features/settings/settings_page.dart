@@ -2091,11 +2091,7 @@ class _ProfilePostCard extends StatelessWidget {
             ],
             const SizedBox(height: 12),
             if (post.media.isNotEmpty) ...[
-              SocialPostMediaCarousel(
-                media: post.media,
-                borderRadius: 20,
-                reserveVideoFrame: isSurfInvite,
-              ),
+              SocialPostMediaCarousel(media: post.media, borderRadius: 20),
               const SizedBox(height: 12),
             ],
             if (post.body.isNotEmpty) SocialPostBodyPreview(body: post.body),

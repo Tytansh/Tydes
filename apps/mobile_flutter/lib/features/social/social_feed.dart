@@ -522,8 +522,8 @@ class TydesDesktopPostWidth extends StatelessWidget {
 bool socialPostUsesPhoneLayout(BuildContext context) =>
     MediaQuery.sizeOf(context).width < 600;
 
-/// Single media follows its natural proportions unless its caller reserves a
-/// stable frame. Multi-item carousels always supply a fixed ratio.
+/// Single media follows its natural proportions for posts and events alike.
+/// Multi-item carousels always supply a fixed ratio.
 /// Tall originals are contained within the height cap, never cropped.
 class SocialPostMediaFrame extends StatelessWidget {
   const SocialPostMediaFrame({
@@ -799,10 +799,7 @@ class _PostCard extends ConsumerWidget {
             ],
             const SizedBox(height: 12),
             if (post.media.isNotEmpty) ...[
-              SocialPostMediaCarousel(
-                media: post.media,
-                reserveVideoFrame: isSurfInvite,
-              ),
+              SocialPostMediaCarousel(media: post.media),
               const SizedBox(height: 12),
             ],
             if (post.body.isNotEmpty) SocialPostBodyPreview(body: post.body),
@@ -2644,24 +2641,19 @@ class SocialPostMediaCarousel extends StatefulWidget {
     super.key,
     required this.media,
     this.borderRadius = 18,
-    this.reserveVideoFrame = false,
   });
 
   final List<SocialMediaAttachmentModel> media;
   final double borderRadius;
-  // Events must not move their join/chat actions when video metadata arrives.
-  final bool reserveVideoFrame;
 
   // Keep lightweight dimensions when lazy feed rows are disposed/recreated.
   // Bound this session-only cache; never retain controllers or image bytes.
   static final _sizeCache = <String, Size>{};
-  static final _reservedVideoRatios = <String, double>{};
   static const _sizeCacheLimit = 256;
 
   @visibleForTesting
   static void clearCachedNaturalSizes() {
     _sizeCache.clear();
-    _reservedVideoRatios.clear();
   }
 
   @override
@@ -2687,17 +2679,6 @@ class _SocialPostMediaCarouselState extends State<SocialPostMediaCarousel> {
 
   String _sourceKey(SocialMediaAttachmentModel item) =>
       '${item.id}\u0000${item.url}';
-
-  double _reservedVideoRatio(SocialMediaAttachmentModel item, Size? size) {
-    final key = _sourceKey(item);
-    final cache = SocialPostMediaCarousel._reservedVideoRatios;
-    final ratio = cache.remove(key) ?? size?.aspectRatio ?? 4 / 5;
-    cache[key] = ratio;
-    if (cache.length > SocialPostMediaCarousel._sizeCacheLimit) {
-      cache.remove(cache.keys.first);
-    }
-    return ratio;
-  }
 
   Size? _naturalSize(SocialMediaAttachmentModel item) {
     final key = _sourceKey(item);
@@ -2852,20 +2833,13 @@ class _SocialPostMediaCarouselState extends State<SocialPostMediaCarousel> {
     final selected = media[_pageIndex];
     final selectedSize = _naturalSize(selected);
     final multiple = media.length > 1;
-    final reserveVideo =
-        widget.reserveVideoFrame && !multiple && selected.mediaType == 'video';
-    final reservedRatio = reserveVideo
-        ? _reservedVideoRatio(selected, selectedSize)
-        : null;
 
     return SocialPostMediaFrame(
       // Reserve one stage for the whole carousel, including legacy attachments
       // whose dimensions arrive later. Changing slides must not move the feed.
       // Each photo/video remains contained against the black background below.
-      naturalAspectRatio: multiple
-          ? 4 / 5
-          : reservedRatio ?? selectedSize?.aspectRatio,
-      awaitingDimensions: !multiple && !reserveVideo && selectedSize == null,
+      naturalAspectRatio: multiple ? 4 / 5 : selectedSize?.aspectRatio,
+      awaitingDimensions: !multiple && selectedSize == null,
       child: ClipRRect(
         borderRadius: BorderRadius.circular(phone ? 0 : widget.borderRadius),
         child: ColoredBox(
