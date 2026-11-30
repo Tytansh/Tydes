@@ -51,9 +51,14 @@ class SlidingWindowRateLimiter:
             except HTTPException:
                 raise
             except Exception:
-                logger.exception(
-                    "Persistent rate limiting unavailable; using process-local limits"
-                )
+                # Restarting/adding replicas must not reset a spending safeguard.
+                # No provider work may proceed when its shared limit is unknown.
+                logger.error("Persistent rate limiting unavailable; request rejected")
+                raise HTTPException(
+                    status_code=503,
+                    detail="Service temporarily unavailable. Please try again shortly.",
+                    headers={"Retry-After": "15"},
+                ) from None
         self._enforce_memory(normalized_rules)
 
     def _enforce_memory(self, normalized_rules: list[RateLimitRule]) -> None:
@@ -211,14 +216,8 @@ class SlidingWindowRateLimiter:
             )
 
     def _connect(self):
-        import psycopg
-        from psycopg.rows import dict_row
-
-        return psycopg.connect(
-            self.database_url,
-            autocommit=False,
-            row_factory=dict_row,
-        )
+        from app.core.database import database_connection
+        return database_connection(self.database_url, autocommit=False)
 
     def _ensure_schema(self) -> None:
         with self._connect() as connection:

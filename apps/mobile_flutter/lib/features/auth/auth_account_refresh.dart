@@ -10,11 +10,24 @@ import '../social/chat_media_api.dart';
 import '../social/inbox_badges.dart';
 import '../social/notifications_page.dart';
 import '../social/social_profile.dart';
+import '../social/social_feed.dart';
 import '../spots/spot_detail_page.dart';
 import '../spots/spots_page.dart';
 
 /// Account-scoped caches must not survive sign-in, sign-out, or verification.
 void refreshAuthenticatedAccount(WidgetRef ref) {
+  ref.read(accountSessionRevisionProvider.notifier).state++;
+  ref.read(surfRepositoryProvider).clearAccountScopedState();
+  ref.invalidate(socialEngagementHydrationProvider);
+  ref.invalidate(likedPostIdsProvider);
+  ref.invalidate(repostedPostIdsProvider);
+  ref.invalidate(repostActivityTimesProvider);
+  ref.invalidate(visibleRepostedPostIdsProvider);
+  ref.invalidate(visibleRepostActivityTimesProvider);
+  ref.invalidate(likedCommentIdsProvider);
+  ref.invalidate(surfInviteRsvpProvider);
+  ref.invalidate(postCommentsProvider);
+  ref.invalidate(videoSoundEnabledProvider);
   ref.invalidate(mainMapFocusProvider);
   ref.read(inboxForegroundAccountProvider.notifier).state = null;
   ref.invalidate(inboxUnreadCountsProvider);

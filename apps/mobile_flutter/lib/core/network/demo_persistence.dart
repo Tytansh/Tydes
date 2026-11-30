@@ -32,19 +32,11 @@ class DemoPersistence {
   }
 
   Future<void> saveAccessToken(String token) async {
-    try {
-      await _sessionTokenStore.save(token);
-    } catch (_) {
-      // Ignore persistence failures in demo mode.
-    }
+    await _sessionTokenStore.save(token);
   }
 
   Future<void> clearAccessToken() async {
-    try {
-      await _sessionTokenStore.clear();
-    } catch (_) {
-      // Ignore persistence failures in demo mode.
-    }
+    await _sessionTokenStore.clear();
   }
 
   Future<bool> clearAccessTokenIfMatches(String expectedToken) async {

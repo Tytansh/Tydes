@@ -5,12 +5,14 @@ import 'package:mobile_flutter/app/app.dart';
 import 'package:mobile_flutter/app/router.dart';
 import 'package:mobile_flutter/core/network/api_models.dart';
 import 'package:mobile_flutter/features/home/home_page.dart';
+import 'package:mobile_flutter/features/social/social_profile.dart';
 
 void main() {
   testWidgets('renders surf travel shell', (tester) async {
     await tester.pumpWidget(
       ProviderScope(
         overrides: [
+          socialRelationshipHydrationProvider.overrideWith((_) async {}),
           shellPagesProvider.overrideWithValue(
             List<Widget>.filled(5, const Scaffold(body: Text('Smoke shell'))),
           ),

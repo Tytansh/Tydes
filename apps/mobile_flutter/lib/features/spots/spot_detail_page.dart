@@ -21,6 +21,7 @@ import 'pro_forecast_panel.dart';
 import 'basic_forecast_panel.dart';
 import 'spot_alert_panel.dart';
 import 'spots_page.dart';
+import 'favorite_spot_action.dart';
 
 const _favoriteAccent = Color(0xFF2AA7A1);
 const _ink = Color(0xFF173B40);
@@ -459,8 +460,7 @@ class SpotDetailPage extends ConsumerWidget {
           ),
           IconButton(
             tooltip: favorites.contains(spotId) ? 'Unsave spot' : 'Save spot',
-            onPressed: () =>
-                ref.read(favoriteSpotIdsProvider.notifier).toggle(spotId),
+            onPressed: () => toggleFavoriteSpot(context, ref, spotId),
             icon: Icon(
               favorites.contains(spotId)
                   ? Icons.favorite

@@ -67,8 +67,16 @@ class _InboxSession extends DirectMessageSession {
     _thread('other', full: false),
   ];
   @override
+  Future<DirectMessageInboxPage> threadsPage({String? cursor}) async =>
+      DirectMessageInboxPage(await threads(), null);
+  @override
   Future<Map<String, dynamic>> thread(String id) async =>
       pendingThreads[id]?.future ?? _thread(id);
+  @override
+  Future<DirectMessageHistoryPage> historyPage(
+    String id, {
+    String? cursor,
+  }) async => DirectMessageHistoryPage(await thread(id), null);
   @override
   Future<int> markRead(String threadId, String messageId) async => 0;
   @override

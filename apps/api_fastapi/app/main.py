@@ -19,6 +19,7 @@ from app.core.runtime import (
 from app.core.media_cleanup import run_media_cleanup
 from app.core.social_media_geometry_backfill import backfill_recent_media_geometry
 from app.core.store import store
+from app.core.alert_scheduler import bounded_env as alert_bounded_env, enabled as alert_evaluation_enabled, run_alert_evaluations
 from app.modules.ads.router import router as ads_router
 from app.modules.admin.router import router as admin_router
 from app.modules.alerts.router import router as alerts_router
@@ -121,19 +122,37 @@ async def _media_cleanup_loop() -> None:
         await asyncio.sleep(_media_cleanup_interval_seconds())
 
 
+async def _alert_evaluation_loop() -> None:
+    while True:
+        if alert_evaluation_enabled():
+            try:
+                await asyncio.to_thread(run_alert_evaluations, store)
+            except asyncio.CancelledError:
+                raise
+            except Exception:
+                logger.exception("Scheduled alert worker failed")
+        await asyncio.sleep(alert_bounded_env("ALERT_EVALUATION_INTERVAL_SECONDS", 60, 60, 3600))
+
+
 @asynccontextmanager
 async def lifespan(_app: FastAPI):
     cleanup_task = asyncio.create_task(_media_cleanup_loop())
     geometry_task = asyncio.create_task(backfill_recent_media_geometry())
+    alert_task = asyncio.create_task(_alert_evaluation_loop())
     try:
         yield
     finally:
         geometry_task.cancel()
         cleanup_task.cancel()
+        alert_task.cancel()
+        with suppress(asyncio.CancelledError):
+            await alert_task
         with suppress(asyncio.CancelledError):
             await geometry_task
         with suppress(asyncio.CancelledError):
             await cleanup_task
+        from app.core.database import close_database_pools
+        await asyncio.to_thread(close_database_pools)
 
 
 def _media_cleanup_interval_seconds() -> int:

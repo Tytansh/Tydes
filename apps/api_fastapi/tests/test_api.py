@@ -1024,7 +1024,10 @@ def test_forecasts_fallback_uses_estimated_spot_values(monkeypatch):
     assert all(row["wave_height_m"] is not None for row in rows)
     assert all(row["wave_height_min_m"] is None for row in rows)
     assert all(row["wave_height_max_m"] is None for row in rows)
-    assert rows[0]["day"] == date.today().isoformat()
+    # Forecast days belong to the spot, not the machine running the tests.
+    from app.integrations.weather_providers.open_meteo import spot_local_date
+    spot = next(spot for spot in store.spots if spot.id == "spot_balangan")
+    assert rows[0]["day"] == spot_local_date(spot).isoformat()
 
 
 def test_profile_name_and_handle_length_limits(monkeypatch):

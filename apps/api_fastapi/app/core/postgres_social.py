@@ -18,6 +18,7 @@ from app.core.models import (
     User,
 )
 from app.core.feed_pagination import FeedEntry, FeedWindow, feed_datetime
+from app.core.event_pagination import EventWindow
 
 
 class PostgresSocialRepository:
@@ -142,7 +143,10 @@ class PostgresSocialRepository:
             posts.append(SocialPost.model_validate(payload))
         return posts
 
-    def list_feed_entries(self, viewer_user_id: str, *, window: FeedWindow, limit: int) -> list[FeedEntry]:
+    def list_feed_entries(
+        self, viewer_user_id: str, *, window: FeedWindow, limit: int,
+        author_user_id: str | None = None,
+    ) -> list[FeedEntry]:
         """Keyset-bound candidates first; count engagement for at most one page."""
         parameters: list[Any] = []
 
@@ -169,6 +173,11 @@ class PostgresSocialRepository:
             if kind == "repost":
                 query += " AND activity.user_id = %s"
                 parameters.append(viewer_user_id)
+                if author_user_id is not None and author_user_id != viewer_user_id:
+                    query += " AND FALSE"
+            elif author_user_id is not None:
+                query += " AND posts.user_id = %s"
+                parameters.append(author_user_id)
             if window.after is not None:
                 query += f" AND ({activity}, '{kind}', posts.id) < (%s, %s, %s)"
                 parameters.extend([window.after.activity_at, window.after.kind, window.after.post_id])
@@ -214,6 +223,78 @@ class PostgresSocialRepository:
             entries.append(FeedEntry(entry_id=f"{row['kind']}:{post.id}", post=post,
                                      kind=row["kind"], activity_at=feed_datetime(activity_at)))
         return entries
+
+    @staticmethod
+    def _visible_page_where(viewer_id: str, snapshot_at: datetime) -> tuple[str, list[Any]]:
+        return """posts.created_at <= %s
+            AND (posts.payload->>'visibility'='public' OR posts.user_id=%s OR EXISTS (
+                SELECT 1 FROM social_follows
+                WHERE follower_user_id=%s AND followed_user_id=posts.user_id
+            )) AND NOT EXISTS (
+                SELECT 1 FROM social_blocks
+                WHERE (user_id=%s AND blocked_user_id=posts.user_id)
+                   OR (blocked_user_id=%s AND user_id=posts.user_id)
+            )""", [snapshot_at, viewer_id, viewer_id, viewer_id, viewer_id]
+
+    def count_profile_entries(self, viewer_id: str, author_id: str, *, snapshot_at: datetime) -> int:
+        predicate, parameters = self._visible_page_where(viewer_id, snapshot_at)
+        # Scope both branches before visibility/counting: a profile counter
+        # must not materialize every visible post in the global feed.
+        query = f"""WITH profile_candidates AS (
+            SELECT posts.id,posts.user_id,posts.payload,posts.created_at
+            FROM social_posts AS posts WHERE posts.user_id=%s
+            UNION ALL
+            SELECT posts.id,posts.user_id,posts.payload,posts.created_at
+            FROM social_reposts AS activity JOIN social_posts AS posts ON posts.id=activity.post_id
+            WHERE activity.user_id=%s AND activity.created_at<=%s AND %s=%s
+        ) SELECT COUNT(*) AS count FROM profile_candidates AS posts WHERE {predicate}"""
+        parameters = [author_id, author_id, snapshot_at, author_id, viewer_id, *parameters]
+        with self._connect() as connection:
+            row = connection.execute(query, tuple(parameters)).fetchone()
+        return int(row["count"])
+
+    def list_event_page(
+        self, viewer_id: str, *, window: EventWindow, limit: int, spot_ids: set[str] | None,
+    ) -> tuple[list[SocialPost], int]:
+        predicate, parameters = self._visible_page_where(viewer_id, window.snapshot_at)
+        predicate += """ AND posts.payload->>'post_type' IN ('surf_plan','looking_for_buddy')
+            AND posts.payload->>'meetup_date' IS NOT NULL
+            AND COALESCE(posts.payload->>'meetup_end_date',posts.payload->>'meetup_date') >= %s"""
+        parameters.append(window.today.isoformat())
+        if spot_ids is not None:
+            if not spot_ids:
+                return [], 0
+            predicate += " AND posts.payload->>'spot_id' IN (" + ",".join("%s" for _ in spot_ids) + ")"
+            parameters.extend(sorted(spot_ids))
+        with self._connect() as connection:
+            total = connection.execute(
+                f"SELECT COUNT(*) AS count FROM social_posts AS posts WHERE {predicate}", tuple(parameters),
+            ).fetchone()
+            if window.after is not None:
+                predicate += """ AND (posts.payload->>'meetup_date' > %s OR (
+                    posts.payload->>'meetup_date'=%s AND (posts.created_at,posts.id)<(%s,%s)))"""
+                parameters.extend([window.after.day.isoformat(), window.after.day.isoformat(),
+                                   window.after.created_at, window.after.post_id])
+            parameters.extend([limit, viewer_id, viewer_id])
+            rows = connection.execute(f"""WITH candidates AS (
+                SELECT posts.id,posts.user_id,posts.payload,posts.created_at FROM social_posts AS posts
+                WHERE {predicate}
+                ORDER BY posts.payload->>'meetup_date' ASC,posts.created_at DESC,posts.id DESC LIMIT %s
+            ) SELECT candidates.payload,
+                (SELECT COUNT(*) FROM social_post_likes WHERE post_id=candidates.id AND user_id<>%s) AS like_count,
+                (SELECT COUNT(*) FROM social_reposts WHERE post_id=candidates.id AND user_id<>%s) AS repost_count,
+                (SELECT COUNT(*) FROM social_rsvps WHERE post_id=candidates.id AND user_id<>candidates.user_id) AS rsvp_count
+            FROM candidates
+            ORDER BY candidates.payload->>'meetup_date' ASC,candidates.created_at DESC,candidates.id DESC""",
+                tuple(parameters),
+            ).fetchall()
+        posts = []
+        for row in rows:
+            payload = _payload_dict(row["payload"])
+            payload.update(like_count=int(row["like_count"]), repost_count=int(row["repost_count"]),
+                           rsvp_count=int(row["rsvp_count"]))
+            posts.append(SocialPost.model_validate(payload))
+        return posts, int(total["count"])
 
     def list_public_events(self, today: date, limit: int = 100) -> list[tuple[SocialPost, User]]:
         # No viewer state, engagement aggregates or per-event author queries.
@@ -1204,14 +1285,8 @@ class PostgresSocialRepository:
         return list(reversed(ordered))
 
     def _connect(self):
-        import psycopg
-        from psycopg.rows import dict_row
-
-        return psycopg.connect(
-            self.database_url,
-            autocommit=True,
-            row_factory=dict_row,
-        )
+        from app.core.database import database_connection
+        return database_connection(self.database_url, autocommit=True)
 
     def _jsonb(self, value: dict[str, Any]):
         from psycopg.types.json import Jsonb
@@ -1239,6 +1314,14 @@ class PostgresSocialRepository:
             )
             connection.execute(
                 "CREATE INDEX IF NOT EXISTS social_posts_user_id_idx ON social_posts (user_id)"
+            )
+            connection.execute(
+                "CREATE INDEX IF NOT EXISTS social_posts_author_cursor_idx ON social_posts (user_id,created_at DESC,id DESC)"
+            )
+            connection.execute(
+                """CREATE INDEX IF NOT EXISTS social_posts_upcoming_cursor_idx
+                   ON social_posts ((payload->>'meetup_date'),created_at DESC,id DESC)
+                   WHERE payload->>'post_type' IN ('surf_plan','looking_for_buddy')"""
             )
             connection.execute(
                 """

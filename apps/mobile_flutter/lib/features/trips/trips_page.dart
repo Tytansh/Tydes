@@ -1,3 +1,5 @@
+import 'dart:async';
+
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:go_router/go_router.dart';
@@ -8,6 +10,8 @@ import '../../core/network/surf_repository.dart';
 import '../home/home_page.dart';
 import '../social/direct_messages_page.dart';
 import '../social/event_chat_page.dart';
+import '../social/social_feed.dart' show surfInviteRsvpProvider;
+import '../social/scoped_post_pagination.dart';
 
 // Keep the established light styling, while letting the travel surfaces and
 // supporting text follow the user's appearance setting.
@@ -35,14 +39,6 @@ final travelSpotsProvider = spotCatalogProvider;
 
 final nextSwellProvider = FutureProvider(
   (ref) => ref.watch(surfRepositoryProvider).fetchNextSwell(),
-);
-
-final travelEventsProvider = FutureProvider(
-  (ref) => ref.watch(surfRepositoryProvider).fetchSocialPosts(),
-);
-
-final travelEngagementProvider = FutureProvider(
-  (ref) => ref.watch(surfRepositoryProvider).fetchSocialEngagement(),
 );
 
 enum _EventScope { area, region, country }
@@ -75,7 +71,6 @@ class _TripsPageState extends ConsumerState<TripsPage> {
             data: (spots) => _TravelLoadedBody(
               spots: spots,
               nextSwell: ref.watch(nextSwellProvider),
-              events: ref.watch(travelEventsProvider),
               selectedCountryId: _selectedCountryId,
               selectedRegionId: _selectedRegionId,
               selectedAreaId: _selectedAreaId,
@@ -96,11 +91,10 @@ class _TripsPageState extends ConsumerState<TripsPage> {
   }
 }
 
-class _TravelLoadedBody extends StatelessWidget {
+class _TravelLoadedBody extends ConsumerWidget {
   const _TravelLoadedBody({
     required this.spots,
     required this.nextSwell,
-    required this.events,
     required this.selectedCountryId,
     required this.selectedRegionId,
     required this.selectedAreaId,
@@ -110,7 +104,6 @@ class _TravelLoadedBody extends StatelessWidget {
 
   final List<SpotModel> spots;
   final AsyncValue<NextSwellModel> nextSwell;
-  final AsyncValue<List<SocialPostModel>> events;
   final String? selectedCountryId;
   final String? selectedRegionId;
   final String? selectedAreaId;
@@ -118,7 +111,7 @@ class _TravelLoadedBody extends StatelessWidget {
   final ValueChanged<_TravelLocationSelection> onLocationChanged;
 
   @override
-  Widget build(BuildContext context) {
+  Widget build(BuildContext context, WidgetRef ref) {
     final countries = _buildTravelCountries(spots);
     if (countries.isEmpty) {
       return const _TravelLoadError();
@@ -146,61 +139,89 @@ class _TravelLoadedBody extends StatelessWidget {
       (total, country) => total + country.breakCount,
     );
 
-    return ListView(
-      padding: const EdgeInsets.fromLTRB(18, 6, 18, 32),
-      children: [
-        _TravelHero(countryCount: countries.length, breakCount: totalBreaks),
-        const SizedBox(height: 16),
-        const _TravelServicesComingSoonCard(),
-        const SizedBox(height: 16),
-        _NextSwellCard(recommendation: nextSwell),
-        const SizedBox(height: 22),
-        Row(
-          children: [
-            Expanded(
-              child: Text(
-                'Find event',
-                style: Theme.of(context).textTheme.titleLarge,
+    return NotificationListener<ScrollNotification>(
+      onNotification: (notification) {
+        if (selectedCountry != null &&
+            notification.metrics.axis == Axis.vertical &&
+            notification.metrics.extentAfter < 700 &&
+            _canShowEvents(
+              scope: eventScope,
+              country: selectedCountry,
+              region: selectedRegion,
+              area: selectedArea,
+            )) {
+          final query = (
+            country: selectedCountry.name,
+            region: eventScope == _EventScope.country
+                ? null
+                : selectedRegion?.name,
+            area: eventScope == _EventScope.area ? selectedArea?.name : null,
+          );
+          if (ref.read(travelEventPaginationProvider(query)).canLoadMore) {
+            unawaited(
+              ref
+                  .read(travelEventPaginationProvider(query).notifier)
+                  .loadMore(),
+            );
+          }
+        }
+        return false;
+      },
+      child: ListView(
+        padding: const EdgeInsets.fromLTRB(18, 6, 18, 32),
+        children: [
+          _TravelHero(countryCount: countries.length, breakCount: totalBreaks),
+          const SizedBox(height: 16),
+          const _TravelServicesComingSoonCard(),
+          const SizedBox(height: 16),
+          _NextSwellCard(recommendation: nextSwell),
+          const SizedBox(height: 22),
+          Row(
+            children: [
+              Expanded(
+                child: Text(
+                  'Find event',
+                  style: Theme.of(context).textTheme.titleLarge,
+                ),
               ),
-            ),
-            _StatusPill(
-              label: '${selectedCountry?.breakCount ?? totalBreaks} breaks',
-            ),
-          ],
-        ),
-        const SizedBox(height: 10),
-        _TravelLocationButton(
-          countries: countries,
-          country: selectedCountry,
-          region: selectedRegion,
-          area: selectedArea,
-          onChanged: onLocationChanged,
-        ),
-        if (selectedCountry != null && selectedArea != null) ...[
-          const SizedBox(height: 10),
-          _TravelAreaOverview(
-            country: selectedCountry,
-            region: selectedRegion!,
-            area: selectedArea,
+              _StatusPill(
+                label: '${selectedCountry?.breakCount ?? totalBreaks} breaks',
+              ),
+            ],
           ),
-        ],
-        if (_canShowEvents(
-          scope: eventScope,
-          country: selectedCountry,
-          region: selectedRegion,
-          area: selectedArea,
-        )) ...[
-          const SizedBox(height: 20),
-          _TravelEventsSection(
-            posts: events,
-            spots: spots,
-            country: selectedCountry!,
+          const SizedBox(height: 10),
+          _TravelLocationButton(
+            countries: countries,
+            country: selectedCountry,
             region: selectedRegion,
             area: selectedArea,
-            scope: eventScope,
+            onChanged: onLocationChanged,
           ),
+          if (selectedCountry != null && selectedArea != null) ...[
+            const SizedBox(height: 10),
+            _TravelAreaOverview(
+              country: selectedCountry,
+              region: selectedRegion!,
+              area: selectedArea,
+            ),
+          ],
+          if (_canShowEvents(
+            scope: eventScope,
+            country: selectedCountry,
+            region: selectedRegion,
+            area: selectedArea,
+          )) ...[
+            const SizedBox(height: 20),
+            _TravelEventsSection(
+              spots: spots,
+              country: selectedCountry!,
+              region: selectedRegion,
+              area: selectedArea,
+              scope: eventScope,
+            ),
+          ],
         ],
-      ],
+      ),
     );
   }
 }
@@ -863,7 +884,6 @@ class _TravelAreaOverview extends StatelessWidget {
 
 class _TravelEventsSection extends ConsumerWidget {
   const _TravelEventsSection({
-    required this.posts,
     required this.spots,
     required this.country,
     required this.region,
@@ -871,7 +891,6 @@ class _TravelEventsSection extends ConsumerWidget {
     required this.scope,
   });
 
-  final AsyncValue<List<SocialPostModel>> posts;
   final List<SpotModel> spots;
   final _TravelCountryView country;
   final _TravelRegionView? region;
@@ -886,9 +905,17 @@ class _TravelEventsSection extends ConsumerWidget {
 
   @override
   Widget build(BuildContext context, WidgetRef ref) {
-    final joinedPostIds =
-        ref.watch(travelEngagementProvider).valueOrNull?.rsvpPostIds ??
-        const <String>{};
+    final joinedPostIds = ref.watch(surfInviteRsvpProvider);
+    final query = (
+      country: country.name,
+      region: scope == _EventScope.country ? null : region?.name,
+      area: scope == _EventScope.area ? area?.name : null,
+    );
+    final firstPage = ref.watch(travelEventPagesProvider(query));
+    final pages = ref.watch(travelEventPaginationProvider(query));
+    final posts = pages.initialized
+        ? firstPage.whenData((_) => pages.posts)
+        : firstPage;
     return Column(
       crossAxisAlignment: CrossAxisAlignment.start,
       children: [
@@ -910,16 +937,26 @@ class _TravelEventsSection extends ConsumerWidget {
             if (events.isEmpty) {
               return _EmptyTravelEventsCard(areaName: _scopeName);
             }
-            final visibleEvents = events.take(8).toList();
+            final visibleEvents = events;
             return Column(
               children: [
                 for (final event in visibleEvents) ...[
                   _TravelEventCard(
+                    key: ValueKey('travel_event_${event.post.id}'),
                     event: event,
                     joined: joinedPostIds.contains(event.post.id),
+                    onPostUpdated: ref
+                        .read(travelEventPaginationProvider(query).notifier)
+                        .replacePost,
                   ),
                   if (event != visibleEvents.last) const SizedBox(height: 10),
                 ],
+                PostPaginationFooter(
+                  state: pages,
+                  controller: ref.read(
+                    travelEventPaginationProvider(query).notifier,
+                  ),
+                ),
               ],
             );
           },
@@ -932,10 +969,16 @@ class _TravelEventsSection extends ConsumerWidget {
 }
 
 class _TravelEventCard extends ConsumerStatefulWidget {
-  const _TravelEventCard({required this.event, required this.joined});
+  const _TravelEventCard({
+    super.key,
+    required this.event,
+    required this.joined,
+    required this.onPostUpdated,
+  });
 
   final _TravelEventView event;
   final bool joined;
+  final ValueChanged<SocialPostModel> onPostUpdated;
 
   @override
   ConsumerState<_TravelEventCard> createState() => _TravelEventCardState();
@@ -947,14 +990,36 @@ class _TravelEventCardState extends ConsumerState<_TravelEventCard> {
   Future<void> _toggleJoin() async {
     if (_busy) return;
     setState(() => _busy = true);
+    final revision = ref.read(accountSessionRevisionProvider);
     try {
-      await ref
+      final engagement = await ref
           .read(surfRepositoryProvider)
           .setEventRsvp(postId: widget.event.post.id, joined: !widget.joined);
-      ref.invalidate(travelEngagementProvider);
-      ref.invalidate(travelEventsProvider);
+      if (!mounted || ref.read(accountSessionRevisionProvider) != revision) {
+        return;
+      }
+      final wasJoined = widget.joined;
+      if (engagement.rsvpPostIds.contains(widget.event.post.id) == wasJoined) {
+        throw StateError('The event RSVP could not be confirmed.');
+      }
+      ref.read(surfInviteRsvpProvider.notifier).state = engagement.rsvpPostIds;
+      // Keep every already-loaded page and its scroll position. Refresh just
+      // this confirmed event's count instead of replacing the list with page 1.
+      try {
+        final post = await ref
+            .read(surfRepositoryProvider)
+            .fetchSocialPost(widget.event.post.id);
+        if (mounted && ref.read(accountSessionRevisionProvider) == revision) {
+          widget.onPostUpdated(post);
+        }
+      } catch (_) {
+        // RSVP was confirmed; a transient counter refresh is not a failed join.
+      }
+      if (!mounted || ref.read(accountSessionRevisionProvider) != revision) {
+        return;
+      }
       ref.invalidate(joinedEventChatsProvider);
-      if (!widget.joined && mounted) {
+      if (!wasJoined && mounted) {
         await showEventChatJoinPrompt(
           context,
           postId: widget.event.post.id,
@@ -1745,15 +1810,15 @@ List<_TravelEventView> _eventsForLocation(
   required _EventScope scope,
 }) {
   final spotsById = {for (final spot in spots) spot.id: spot};
-  final now = DateTime.now();
-  final today = DateTime(now.year, now.month, now.day);
   final events = <_TravelEventView>[];
 
   for (final post in posts) {
-    if (post.postType != 'surf_plan' || post.meetupDate == null) continue;
+    if (!isUpcomingTravelEvent(post)) continue;
     final date = DateTime.tryParse(post.meetupDate!);
     final spot = post.spotId == null ? null : spotsById[post.spotId];
-    if (date == null || date.isBefore(today) || spot == null) continue;
+    if (date == null || spot == null) {
+      continue;
+    }
     final matchesLocation = switch (scope) {
       _EventScope.country => spot.country == country,
       _EventScope.region => spot.country == country && spot.region == region,

@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:io';
 
 import 'package:flutter/foundation.dart';
@@ -17,26 +18,32 @@ import '../../core/widgets/feed_refresh_indicator.dart';
 import '../../core/theme/appearance_settings.dart';
 import '../home/home_page.dart';
 import '../alerts/alert_state.dart';
+import '../auth/auth_account_refresh.dart';
 import '../social/direct_messages_page.dart';
 import '../social/notifications_page.dart';
 import '../social/inbox_badges.dart';
 import '../social/chat_media_api.dart';
 import '../social/social_feed.dart';
 import '../social/social_profile.dart';
+import '../social/scoped_post_pagination.dart';
 import '../spots/spot_detail_page.dart';
 import '../spots/spots_page.dart';
 
 final friendsProvider = FutureProvider((ref) {
+  ref.watch(accountSessionRevisionProvider);
   ref.watch(socialRefreshKeyProvider);
   return ref.watch(surfRepositoryProvider).fetchFriends();
 });
 
-final socialPostsProvider = FutureProvider((ref) {
+final socialPostsProvider = FutureProvider((ref) async {
+  ref.watch(accountSessionRevisionProvider);
   ref.watch(socialRefreshKeyProvider);
-  return ref.watch(surfRepositoryProvider).fetchSocialPosts();
+  final me = await ref.watch(meProvider.future);
+  return ref.watch(profilePostPagesProvider(me.id).future);
 });
 
 final blockedSocialProfilesProvider = FutureProvider((ref) {
+  ref.watch(accountSessionRevisionProvider);
   ref.watch(socialRefreshKeyProvider);
   ref.watch(blockedUserIdsProvider);
   return ref.watch(surfRepositoryProvider).fetchBlockedSocialProfiles();
@@ -46,6 +53,8 @@ class SettingsPage extends ConsumerWidget {
   const SettingsPage({super.key});
 
   Future<void> _refreshProfile(WidgetRef ref) async {
+    final owner = ref.read(meProvider).valueOrNull?.id;
+    if (owner != null) ref.invalidate(profilePostPagesProvider(owner));
     ref.invalidate(meProvider);
     ref.invalidate(friendsProvider);
     ref.invalidate(socialPostsProvider);
@@ -55,7 +64,6 @@ class SettingsPage extends ConsumerWidget {
       ref.read(friendsProvider.future),
       ref.read(socialPostsProvider.future),
       ref.read(spotsProvider.future),
-      ref.refresh(socialEngagementHydrationProvider.future),
     ]);
   }
 
@@ -101,7 +109,25 @@ class SettingsPage extends ConsumerWidget {
           _openLegalSupport(context);
         },
         onLogout: () async {
-          await ref.read(surfRepositoryProvider).logout();
+          try {
+            await ref.read(surfRepositoryProvider).logout();
+          } catch (error) {
+            if (context.mounted) {
+              ScaffoldMessenger.of(context).showSnackBar(
+                SnackBar(
+                  content: Text(
+                    friendlyErrorMessage(
+                      error,
+                      fallback:
+                          'Could not sign out securely. Please try again.',
+                    ),
+                  ),
+                ),
+              );
+            }
+            return;
+          }
+          refreshAuthenticatedAccount(ref);
           await ref.read(revenueCatServiceProvider).logOut();
           ref.read(inboxForegroundAccountProvider.notifier).state = null;
           ref.invalidate(inboxUnreadCountsProvider);
@@ -162,6 +188,7 @@ class SettingsPage extends ConsumerWidget {
             return;
           }
           await ref.read(revenueCatServiceProvider).logOut();
+          refreshAuthenticatedAccount(ref);
           ref.read(inboxForegroundAccountProvider.notifier).state = null;
           ref.invalidate(inboxUnreadCountsProvider);
           ref.invalidate(directMessageThreadsProvider);
@@ -206,7 +233,14 @@ class SettingsPage extends ConsumerWidget {
     final me = ref.watch(meProvider);
     final friends = ref.watch(friendsProvider);
     final socialProfiles = ref.watch(socialProfilesProvider);
-    final posts = ref.watch(socialPostsProvider);
+    final firstPosts = ref.watch(socialPostsProvider);
+    final owner = me.valueOrNull?.id;
+    final pages = owner == null
+        ? const FeedPaginationState()
+        : ref.watch(profilePostPaginationProvider(owner));
+    final posts = pages.initialized
+        ? firstPosts.whenData((_) => pages.posts)
+        : firstPosts;
     final spots = ref.watch(spotsProvider);
     final followedUserIds = ref.watch(followedUserIdsProvider);
     final followerUserIds = ref.watch(followerUserIdsProvider);
@@ -218,7 +252,6 @@ class SettingsPage extends ConsumerWidget {
     final visibleRepostActivityTimes = ref.watch(
       visibleRepostActivityTimesProvider,
     );
-    ref.watch(socialEngagementHydrationProvider);
     ref.watch(socialRelationshipHydrationProvider);
     final followingPeople = _profileFriendPeople(
       friends.valueOrNull ?? const [],
@@ -243,136 +276,165 @@ class SettingsPage extends ConsumerWidget {
     );
 
     return Scaffold(
-      body: FeedRefreshIndicator(
-        onRefresh: () => _refreshProfile(ref),
-        child: CustomScrollView(
-          physics: const AlwaysScrollableScrollPhysics(),
-          slivers: [
-            SliverPadding(
-              padding: const EdgeInsets.fromLTRB(20, 16, 20, 20),
-              sliver: SliverMainAxisGroup(
-                slivers: [
-                  SliverToBoxAdapter(
-                    child: Column(
-                      crossAxisAlignment: CrossAxisAlignment.stretch,
-                      children: [
-                        me.when(
-                          skipLoadingOnReload: true,
-                          data: (profile) => _ProfileHero(
-                            profile: profile,
-                            friends: followingPeople,
-                            followers: followerPeople,
-                            postsCount: _profileVisiblePostCount(
-                              profile,
-                              posts.valueOrNull ?? const [],
-                              visibleRepostedPostIds,
-                              visibleRepostActivityTimes,
-                            ),
-                            onSettingsPressed: () =>
-                                _openProfileSettings(context, ref, me),
-                            onMessagesPressed: () => context.push('/messages'),
-                            onNotificationsPressed: () {
-                              ref.invalidate(socialNotificationsProvider);
-                              context.push('/notifications');
-                            },
-                            unreadMessageThreads: inboxCounts.messages,
-                            unreadNotifications: inboxCounts.notifications,
-                          ),
-                          loading: () =>
-                              const Center(child: CircularProgressIndicator()),
-                          error: (error, _) => _SignedOutProfileCard(
-                            message: _profileErrorMessage(error),
-                            onSignIn: () => context.go('/login'),
-                          ),
-                        ),
-                        const SizedBox(height: 24),
-                        Text(
-                          'Suggested for you',
-                          style: Theme.of(context).textTheme.titleLarge,
-                        ),
-                        const SizedBox(height: 10),
-                        if (suggestions.isEmpty)
-                          const _NoSuggestionsCard()
-                        else
-                          SizedBox(
-                            height: 134,
-                            child: ListView.separated(
-                              scrollDirection: Axis.horizontal,
-                              itemCount: suggestions.length,
-                              separatorBuilder: (_, _) =>
-                                  const SizedBox(width: 12),
-                              itemBuilder: (context, index) =>
-                                  _SuggestedPersonCard(
-                                    person: suggestions[index],
-                                    onTap: () {
-                                      final person = suggestions[index];
-                                      context.push(
-                                        '/profile/${person.userId}',
-                                        extra: person.profile,
-                                      );
-                                    },
+      body: NotificationListener<ScrollNotification>(
+        onNotification: (notification) {
+          if (owner != null &&
+              notification.metrics.axis == Axis.vertical &&
+              notification.metrics.extentAfter < 900 &&
+              pages.canLoadMore) {
+            unawaited(
+              ref
+                  .read(profilePostPaginationProvider(owner).notifier)
+                  .loadMore(),
+            );
+          }
+          return false;
+        },
+        child: FeedRefreshIndicator(
+          onRefresh: () => _refreshProfile(ref),
+          child: CustomScrollView(
+            physics: const AlwaysScrollableScrollPhysics(),
+            slivers: [
+              SliverPadding(
+                padding: const EdgeInsets.fromLTRB(20, 16, 20, 20),
+                sliver: SliverMainAxisGroup(
+                  slivers: [
+                    SliverToBoxAdapter(
+                      child: Column(
+                        crossAxisAlignment: CrossAxisAlignment.stretch,
+                        children: [
+                          me.when(
+                            skipLoadingOnReload: true,
+                            data: (profile) => _ProfileHero(
+                              profile: profile,
+                              friends: followingPeople,
+                              followers: followerPeople,
+                              postsCount:
+                                  pages.totalCount ??
+                                  _profileVisiblePostCount(
+                                    profile,
+                                    posts.valueOrNull ?? const [],
+                                    visibleRepostedPostIds,
+                                    visibleRepostActivityTimes,
                                   ),
+                              onSettingsPressed: () =>
+                                  _openProfileSettings(context, ref, me),
+                              onMessagesPressed: () =>
+                                  context.push('/messages'),
+                              onNotificationsPressed: () {
+                                ref.invalidate(socialNotificationsProvider);
+                                context.push('/notifications');
+                              },
+                              unreadMessageThreads: inboxCounts.messages,
+                              unreadNotifications: inboxCounts.notifications,
+                            ),
+                            loading: () => const Center(
+                              child: CircularProgressIndicator(),
+                            ),
+                            error: (error, _) => _SignedOutProfileCard(
+                              message: _profileErrorMessage(error),
+                              onSignIn: () => context.go('/login'),
                             ),
                           ),
-                        const SizedBox(height: 24),
-                        Row(
-                          children: [
-                            Expanded(
-                              child: Text(
-                                'Your posts',
-                                style: Theme.of(context).textTheme.titleLarge,
+                          const SizedBox(height: 24),
+                          Text(
+                            'Suggested for you',
+                            style: Theme.of(context).textTheme.titleLarge,
+                          ),
+                          const SizedBox(height: 10),
+                          if (suggestions.isEmpty)
+                            const _NoSuggestionsCard()
+                          else
+                            SizedBox(
+                              height: 134,
+                              child: ListView.separated(
+                                scrollDirection: Axis.horizontal,
+                                itemCount: suggestions.length,
+                                separatorBuilder: (_, _) =>
+                                    const SizedBox(width: 12),
+                                itemBuilder: (context, index) =>
+                                    _SuggestedPersonCard(
+                                      person: suggestions[index],
+                                      onTap: () {
+                                        final person = suggestions[index];
+                                        context.push(
+                                          '/profile/${person.userId}',
+                                          extra: person.profile,
+                                        );
+                                      },
+                                    ),
                               ),
                             ),
-                            FilledButton.icon(
-                              style: tydesPostButtonStyle(),
-                              onPressed: me.hasError
-                                  ? () => context.go('/login')
-                                  : () => showCreatePostSheet(
-                                      context,
-                                      spots.valueOrNull ?? const [],
-                                    ),
-                              icon: const Icon(Icons.add, size: 18),
-                              label: const Text('Post'),
-                            ),
-                          ],
-                        ),
-                        const SizedBox(height: 12),
-                      ],
+                          const SizedBox(height: 24),
+                          Row(
+                            children: [
+                              Expanded(
+                                child: Text(
+                                  'Your posts',
+                                  style: Theme.of(context).textTheme.titleLarge,
+                                ),
+                              ),
+                              FilledButton.icon(
+                                style: tydesPostButtonStyle(),
+                                onPressed: me.hasError
+                                    ? () => context.go('/login')
+                                    : () => showCreatePostSheet(
+                                        context,
+                                        spots.valueOrNull ?? const [],
+                                      ),
+                                icon: const Icon(Icons.add, size: 18),
+                                label: const Text('Post'),
+                              ),
+                            ],
+                          ),
+                          const SizedBox(height: 12),
+                        ],
+                      ),
                     ),
-                  ),
-                  me.when(
-                    skipLoadingOnReload: true,
-                    data: (profile) => posts.when(
+                    me.when(
                       skipLoadingOnReload: true,
-                      data: (items) => _ProfilePostFeed(
-                        profile: profile,
-                        allPosts: items,
-                        posts: items
-                            .where((post) => post.userId == profile.id)
-                            .toList(),
-                        spots: spots.valueOrNull ?? const [],
-                        repostedPostIds: visibleRepostedPostIds,
-                        repostActivityTimes: visibleRepostActivityTimes,
+                      data: (profile) => posts.when(
+                        skipLoadingOnReload: true,
+                        data: (items) => _ProfilePostFeed(
+                          profile: profile,
+                          allPosts: items,
+                          posts: items
+                              .where((post) => post.userId == profile.id)
+                              .toList(),
+                          spots: spots.valueOrNull ?? const [],
+                          repostedPostIds: visibleRepostedPostIds,
+                          repostActivityTimes: visibleRepostActivityTimes,
+                        ),
+                        loading: () => const SliverToBoxAdapter(
+                          child: Center(child: CircularProgressIndicator()),
+                        ),
+                        error: (error, _) => SliverToBoxAdapter(
+                          child: Text(
+                            friendlyLoadErrorMessage(error, label: 'posts'),
+                          ),
+                        ),
                       ),
                       loading: () => const SliverToBoxAdapter(
                         child: Center(child: CircularProgressIndicator()),
                       ),
-                      error: (error, _) => SliverToBoxAdapter(
-                        child: Text(
-                          friendlyLoadErrorMessage(error, label: 'posts'),
-                        ),
+                      error: (_, _) => const SliverToBoxAdapter(
+                        child: _SignedOutPostsCard(),
                       ),
                     ),
-                    loading: () => const SliverToBoxAdapter(
-                      child: Center(child: CircularProgressIndicator()),
-                    ),
-                    error: (_, _) =>
-                        const SliverToBoxAdapter(child: _SignedOutPostsCard()),
-                  ),
-                ],
+                    if (owner != null)
+                      SliverToBoxAdapter(
+                        child: PostPaginationFooter(
+                          state: pages,
+                          controller: ref.read(
+                            profilePostPaginationProvider(owner).notifier,
+                          ),
+                        ),
+                      ),
+                  ],
+                ),
               ),
-            ),
-          ],
+            ],
+          ),
         ),
       ),
     );
@@ -1210,7 +1272,7 @@ class _BlockedUserTile extends ConsumerWidget {
     WidgetRef ref,
     PublicProfilePreview profile,
   ) async {
-    await unblockSocialUser(ref, profile.userId);
+    if (!await unblockSocialUser(ref, profile.userId)) return;
     ref.invalidate(blockedSocialProfilesProvider);
     ref.invalidate(socialProfilesProvider);
     ref.invalidate(travelFeedPostsProvider);

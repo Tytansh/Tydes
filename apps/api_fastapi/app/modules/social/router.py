@@ -11,7 +11,8 @@ from pydantic import BaseModel, ConfigDict, Field, field_validator, model_valida
 from app.core.auth import optional_authenticated_user, require_authenticated_user
 from app.core.bunny_stream import BunnyStreamClient, bunny_stream_enabled
 from app.core.email_sender import send_moderation_report_email
-from app.core.feed_pagination import FEED_CURSOR_MAX_LENGTH, FEED_PAGE_MAX_SIZE, FeedPage
+from app.core.feed_pagination import FEED_CURSOR_MAX_LENGTH, FEED_PAGE_MAX_SIZE, FeedPage, ProfileFeedPage
+from app.core.event_pagination import EventPage
 from app.core.image_metadata import IMAGE_HEADER_MAX_BYTES, image_display_dimensions
 from app.core.media_cleanup import queue_post_media_deletion, run_media_cleanup
 from app.core.media_storage import R2MediaStorage, configured_media_storage
@@ -31,6 +32,7 @@ from app.core.runtime import DEFAULT_PUBLIC_BACKEND_URL, public_backend_url
 from app.core.models import SocialMediaAttachment, SocialPost
 from app.core.store import store
 from app.core.social_media_dimensions import resolve_post_media_dimensions, with_verified_upload_dimensions
+from app.core.social_video_ingest import MAX_SOCIAL_VIDEO_STORAGE_BYTES, complete_staged_video
 from app.core.video_metadata import mp4_duration_seconds
 
 router = APIRouter(prefix="/social", tags=["social"])
@@ -180,6 +182,44 @@ def list_feed(
 @router.get("/engagement")
 def get_engagement(_user=Depends(require_authenticated_user)):
     return store.social_engagement_state()
+
+
+@router.get("/profiles/{profile_user_id}/feed", response_model=ProfileFeedPage)
+def list_profile_feed(
+    profile_user_id: str,
+    request: Request,
+    limit: int = Query(default=25, ge=1, le=FEED_PAGE_MAX_SIZE),
+    cursor: str | None = Query(default=None, max_length=FEED_CURSOR_MAX_LENGTH),
+    user=Depends(require_authenticated_user),
+):
+    _limit_public_read(request, "profile-feed", limit=240)
+    if not profile_user_id or len(profile_user_id) > 120:
+        raise HTTPException(status_code=400, detail="Invalid profile.")
+    try:
+        page = store.list_profile_feed_page(user.id, profile_user_id, limit=limit, cursor=cursor)
+        posts = with_verified_upload_dimensions([entry.post for entry in page.items])
+        return page.model_copy(update={"items": [entry.model_copy(update={"post": post})
+                                                for entry, post in zip(page.items, posts, strict=True)]})
+    except ValueError as error:
+        raise HTTPException(status_code=400, detail="Invalid profile cursor. Refresh the profile and try again.") from error
+
+
+@router.get("/events/page", response_model=EventPage)
+def list_event_page(
+    request: Request,
+    limit: int = Query(default=25, ge=1, le=FEED_PAGE_MAX_SIZE),
+    cursor: str | None = Query(default=None, max_length=FEED_CURSOR_MAX_LENGTH),
+    country: str | None = Query(default=None, max_length=120),
+    region: str | None = Query(default=None, max_length=120),
+    area: str | None = Query(default=None, max_length=120),
+    user=Depends(require_authenticated_user),
+):
+    _limit_public_read(request, "event-pages", limit=120)
+    try:
+        page = store.list_event_page(user.id, limit=limit, cursor=cursor, country=country, region=region, area=area)
+        return page.model_copy(update={"items": with_verified_upload_dimensions(page.items)})
+    except ValueError as error:
+        raise HTTPException(status_code=400, detail="Invalid event cursor. Refresh events and try again.") from error
 
 
 @router.get("/events")
@@ -555,9 +595,14 @@ def create_direct_media_upload(
     request: Request,
     user=Depends(require_authenticated_user),
 ):
+    # Count rejected attempts too, before signing URLs or contacting providers.
+    api_rate_limiter.enforce(
+        RateLimitRule("social:media-reserve:user", user.id, 12, 60),
+        RateLimitRule("social:media-reserve:client", _client_ip_hash(request), 24, 60),
+    )
     storage = configured_media_storage()
     use_bunny = payload.media_type == "video" and bunny_stream_enabled()
-    if not isinstance(storage, R2MediaStorage) and not use_bunny:
+    if not isinstance(storage, R2MediaStorage):
         raise HTTPException(
             status_code=409,
             detail="Direct uploads are unavailable in this environment.",
@@ -606,7 +651,7 @@ def create_direct_media_upload(
 
     now = datetime.now(timezone.utc)
     ttl_seconds = (
-        max(_direct_upload_ttl_seconds(), 6 * 60 * 60)
+        max(_direct_upload_ttl_seconds(), 15 * 60)
         if use_bunny
         else _direct_upload_ttl_seconds()
     )
@@ -625,21 +670,12 @@ def create_direct_media_upload(
         if thumbnail_extension is not None
         else None
     )
-    bunny_client: BunnyStreamClient | None = None
-    bunny_upload = None
     if use_bunny:
-        bunny_client = BunnyStreamClient()
-        bunny_upload = bunny_client.create_upload(
-            payload.file_name or f"TYDES video {media_id}",
-            expires_seconds=ttl_seconds,
-        )
-        expires_at = bunny_upload.expires_at
-        pending_name = bunny_upload.video_id
-        final_name = bunny_upload.video_id
         pending_thumbnail_name = None
         final_thumbnail_name = None
-        public_url = bunny_client.playlist_url(bunny_upload.video_id)
-        thumbnail_public_url = bunny_client.thumbnail_url(bunny_upload.video_id)
+        # No Bunny resource or mutable TUS grant exists before quota admission.
+        # The exact-length, immutable R2 original is imported server-side later.
+        public_url = thumbnail_public_url = ""
     else:
         public_url = storage.public_object_url(final_name)
         thumbnail_public_url = (
@@ -654,7 +690,7 @@ def create_direct_media_upload(
         media_type=payload.media_type,
         content_type=content_type,
         thumbnail_content_type=thumbnail_content_type,
-        expected_bytes=payload.size_bytes,
+        expected_bytes=(MAX_SOCIAL_VIDEO_STORAGE_BYTES if use_bunny else payload.size_bytes),
         expected_thumbnail_bytes=0 if use_bunny else payload.thumbnail_size_bytes,
         pending_name=pending_name,
         final_name=final_name,
@@ -666,7 +702,10 @@ def create_direct_media_upload(
         created_at=now,
         expires_at=expires_at,
         storage_provider="bunny_stream" if use_bunny else "r2",
-        external_id=bunny_upload.video_id if bunny_upload is not None else None,
+        external_id=None,
+        chat_source_name=pending_name if use_bunny else None,
+        chat_source_bytes=payload.size_bytes if use_bunny else 0,
+        chat_import_state="staged" if use_bunny else None,
     )
     try:
         upload_ledger.reserve(
@@ -674,24 +713,15 @@ def create_direct_media_upload(
             UploadLimits.from_env(premium=user.premium),
         )
     except UploadQuotaExceeded as error:
-        if bunny_upload is not None:
-            bunny_client.delete_video(bunny_upload.video_id)
         raise HTTPException(status_code=429, detail=str(error)) from error
-    except Exception:
-        if bunny_upload is not None:
-            bunny_client.delete_video(bunny_upload.video_id)
-        raise
 
     try:
-        if bunny_upload is not None:
-            upload_url = bunny_upload.url
-        else:
-            upload_url = storage.create_direct_upload_url(
-                pending_name,
-                content_type=content_type,
-                content_length=payload.size_bytes,
-                expires_seconds=ttl_seconds,
-            )
+        upload_url = storage.create_direct_upload_url(
+            pending_name,
+            content_type=content_type,
+            content_length=payload.size_bytes,
+            expires_seconds=ttl_seconds,
+        )
         thumbnail_upload = None
         if pending_thumbnail_name is not None and thumbnail_content_type is not None:
             thumbnail_url = storage.create_direct_upload_url(
@@ -708,9 +738,8 @@ def create_direct_media_upload(
                 },
             )
     except Exception:
-        upload_ledger.set_status(media_id, user.id, "failed")
-        if bunny_upload is not None:
-            bunny_client.delete_video(bunny_upload.video_id)
+        # A URL may already have been signed before a later signing step fails.
+        upload_ledger.cancel_social_upload(media_id, user.id)
         raise
 
     return DirectMediaUploadReservationResponse(
@@ -718,15 +747,8 @@ def create_direct_media_upload(
         media_type=payload.media_type,
         upload=DirectUploadTarget(
             url=upload_url,
-            headers=(
-                bunny_upload.headers
-                if bunny_upload is not None
-                else {
-                    "Content-Type": content_type,
-                    "If-None-Match": "*",
-                }
-            ),
-            protocol="tus" if bunny_upload is not None else "put",
+            headers={"Content-Type": content_type, "If-None-Match": "*"},
+            protocol="put",
         ),
         thumbnail_upload=thumbnail_upload,
         expires_at=expires_at,
@@ -738,6 +760,7 @@ def complete_direct_media_upload(
     reservation_id: str,
     user=Depends(require_authenticated_user),
 ):
+    api_rate_limiter.enforce(RateLimitRule("social:media-complete:user", user.id, 90, 60))
     storage = configured_media_storage()
     if not isinstance(storage, R2MediaStorage):
         raise HTTPException(status_code=409, detail="Direct uploads are unavailable.")
@@ -748,49 +771,18 @@ def complete_direct_media_upload(
         return _reservation_attachment(reservation)
     if reservation.status != "pending":
         raise HTTPException(status_code=409, detail="This upload is no longer active.")
-    if reservation.expires_at < datetime.now(timezone.utc):
-        if reservation.storage_provider == "bunny_stream":
-            BunnyStreamClient().delete_video(reservation.external_id)
-        else:
-            _discard_pending_upload(storage, reservation)
-        upload_ledger.set_status(reservation.id, user.id, "expired")
-        raise HTTPException(status_code=410, detail="Upload link expired. Try again.")
-
     if reservation.storage_provider == "bunny_stream":
-        bunny = BunnyStreamClient()
         try:
-            video = bunny.get_video(reservation.external_id or reservation.final_name)
-        except Exception as error:
-            raise HTTPException(
-                status_code=400,
-                detail="Bunny did not receive the video correctly. Try again.",
-            ) from error
-        if video.failed:
-            bunny.delete_video(video.video_id)
-            upload_ledger.set_status(reservation.id, user.id, "rejected")
-            raise HTTPException(status_code=400, detail="Video processing failed. Try again.")
-        if not video.ready:
-            raise HTTPException(
-                status_code=425,
-                detail="Video is processing. TYDES will retry automatically.",
-                headers={"Retry-After": "5"},
-            )
-        if (
-            video.length_seconds is None
-            or video.length_seconds > MAX_VIDEO_DURATION_SECONDS
-        ):
-            bunny.delete_video(video.video_id)
-            upload_ledger.set_status(reservation.id, user.id, "rejected")
-            raise HTTPException(status_code=400, detail="Videos can be up to 30 seconds long.")
-        try:
-            completed = upload_ledger.complete_social_bunny_video(
-                reservation.id, user.id, width=video.width, height=video.height,
-            )
+            completed = complete_staged_video(reservation, storage, upload_ledger, BunnyStreamClient())
         except ValueError as error:
             raise HTTPException(status_code=409, detail=str(error)) from error
         return _reservation_attachment(completed)
 
-    try:
+    if reservation.expires_at < datetime.now(timezone.utc):
+        upload_ledger.cancel_social_upload(reservation.id, user.id)
+        raise HTTPException(status_code=410, detail="Upload link expired. Try again.")
+
+    def promote(reservation):
         media_metadata = storage.object_metadata(reservation.pending_name)
         _validate_uploaded_object(
             media_metadata.size,
@@ -849,9 +841,12 @@ def complete_direct_media_upload(
                 reservation.final_thumbnail_name,
                 content_type=reservation.thumbnail_content_type,
             )
+        return dimensions
+
+    try:
+        completed = upload_ledger.promote_social_upload(reservation.id, user.id, promote)
     except ValueError as error:
-        _discard_pending_upload(storage, reservation)
-        upload_ledger.set_status(reservation.id, user.id, "rejected")
+        upload_ledger.cancel_social_upload(reservation.id, user.id)
         raise HTTPException(status_code=400, detail=str(error)) from error
     except Exception as error:
         raise HTTPException(
@@ -859,13 +854,7 @@ def complete_direct_media_upload(
             detail="Upload did not arrive correctly. Try again.",
         ) from error
 
-    if dimensions is not None:
-        completed = upload_ledger.complete_social_photo(
-            reservation.id, user.id, width=dimensions[0], height=dimensions[1],
-        )
-    else:
-        completed = upload_ledger.set_status(reservation.id, user.id, "complete")
-    return _reservation_attachment(completed or reservation)
+    return _reservation_attachment(completed)
 
 
 @router.delete("/media/uploads/{reservation_id}")
@@ -873,16 +862,10 @@ def cancel_direct_media_upload(
     reservation_id: str,
     user=Depends(require_authenticated_user),
 ):
-    storage = configured_media_storage()
-    reservation = upload_ledger.get(reservation_id, user.id)
-    if reservation is None or reservation.purpose != "social":
-        return {"canceled": True}
-    if reservation.status == "pending":
-        if reservation.storage_provider == "bunny_stream":
-            BunnyStreamClient().delete_video(reservation.external_id)
-        elif isinstance(storage, R2MediaStorage):
-            _discard_pending_upload(storage, reservation)
-    upload_ledger.set_status(reservation.id, user.id, "canceled")
+    try:
+        upload_ledger.cancel_social_upload(reservation_id, user.id)
+    except ValueError as error:
+        raise HTTPException(409, str(error)) from error
     return {"canceled": True}
 
 
@@ -1177,7 +1160,10 @@ def create_post(
         meetup_end_date=payload.meetup_end_date,
         created_at=datetime.now(timezone.utc),
     )
-    created = store.add_post(post)
     if media:
-        upload_ledger.mark_used(user.id, [item.id for item in media])
+        try:
+            upload_ledger.mark_used(user.id, [item.id for item in media])
+        except ValueError as error:
+            raise HTTPException(409, str(error)) from error
+    created = store.add_post(post)
     return created

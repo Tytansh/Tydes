@@ -67,7 +67,8 @@ def test_upload_ledger_enforces_per_user_retained_storage_limit():
         videos_per_user_day=10,
         media_per_user_day=10,
         user_bytes_per_day=1_000,
-        user_retained_bytes=15,
+        # The live pending PUT and promoted final may temporarily coexist.
+        user_retained_bytes=25,
         global_bytes_per_day=10_000,
         global_uploads_per_day=100,
         global_retained_bytes=10_000,
@@ -125,6 +126,7 @@ def test_cleanup_deletes_abandoned_completed_uploads(monkeypatch):
             **reservation.__dict__,
             "status": "complete",
             "created_at": datetime.now(timezone.utc) - timedelta(hours=2),
+            "expires_at": datetime.now(timezone.utc) - timedelta(hours=1),
         }
     )
     ledger.reserve(reservation, limits)

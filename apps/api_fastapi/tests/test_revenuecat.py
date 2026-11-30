@@ -33,7 +33,9 @@ def verify(monkeypatch, payload, status=200):
 
 
 def subscriber(entitlement):
-    return {"subscriber": {"entitlements": {"premium": entitlement}, "management_url": "https://apps.apple.com/account/subscriptions"}}
+    return {"subscriber": {"entitlements": {"premium": entitlement},
+                           "subscriptions": {entitlement.get("product_identifier", ""): {"is_sandbox": False}},
+                           "management_url": "https://apps.apple.com/account/subscriptions"}}
 
 
 def test_verified_subscription_expiration_and_management(monkeypatch):
@@ -71,3 +73,34 @@ def test_non_https_management_url_is_not_returned(monkeypatch):
     payload["subscriber"]["management_url"] = "javascript:alert(1)"
     result = verify(monkeypatch, payload)
     assert result.active and result.management_url is None
+
+
+def test_sandbox_purchase_cannot_grant_public_premium_on_manual_sync(monkeypatch):
+    payload = subscriber({"product_identifier": "monthly", "expires_date": None})
+    payload["subscriber"]["subscriptions"]["monthly"]["is_sandbox"] = True
+    monkeypatch.delenv("REVENUECAT_SANDBOX_USER_IDS", raising=False)
+    assert not verify(monkeypatch, payload).active
+    monkeypatch.setenv("REVENUECAT_SANDBOX_USER_IDS", "different-test-user")
+    assert not verify(monkeypatch, payload).active
+    monkeypatch.setenv("REVENUECAT_SANDBOX_USER_IDS", "usr_test")
+    assert verify(monkeypatch, payload).active
+
+
+@pytest.mark.parametrize("invalid", [None, "false", 0, {}, []])
+def test_unknown_or_malformed_environment_never_grants_access(monkeypatch, invalid):
+    payload = subscriber({"product_identifier": "monthly", "expires_date": None})
+    payload["subscriber"]["subscriptions"]["monthly"]["is_sandbox"] = invalid
+    with pytest.raises(revenuecat.RevenueCatVerificationError):
+        verify(monkeypatch, payload)
+
+
+def test_one_time_purchase_environment_is_bound_to_entitlement_purchase(monkeypatch):
+    payload = subscriber({"product_identifier": "lifetime", "expires_date": None,
+                          "purchase_date": "2026-11-30T00:00:00Z"})
+    payload["subscriber"]["subscriptions"] = {}
+    payload["subscriber"]["non_subscriptions"] = {"lifetime": [
+        {"purchase_date": "2026-10-01T00:00:00Z", "is_sandbox": False},
+        {"purchase_date": "2026-11-30T00:00:00Z", "is_sandbox": True},
+    ]}
+    monkeypatch.delenv("REVENUECAT_SANDBOX_USER_IDS", raising=False)
+    assert not verify(monkeypatch, payload).active

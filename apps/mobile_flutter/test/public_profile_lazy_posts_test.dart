@@ -6,6 +6,7 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:mobile_flutter/core/network/api_models.dart';
 import 'package:mobile_flutter/core/network/surf_repository.dart';
+import 'package:mobile_flutter/core/network/social_feed_page.dart';
 import 'package:mobile_flutter/features/home/home_page.dart';
 import 'package:mobile_flutter/features/social/public_profile_page.dart';
 import 'package:mobile_flutter/features/social/social_feed.dart';
@@ -101,6 +102,24 @@ class _ProfileRepository extends SurfRepository {
 
   @override
   Future<List<SocialPostModel>> fetchSocialPosts() async => posts;
+
+  @override
+  Future<SocialFeedPage> fetchProfileFeedPage(
+    String userId, {
+    String? cursor,
+    int limit = 25,
+  }) async => SocialFeedPage(
+    items: [
+      for (final post in posts)
+        SocialFeedEntry(
+          entryId: 'post:${post.id}',
+          post: post,
+          kind: 'post',
+          activityAt: DateTime.parse(post.createdAt),
+        ),
+    ],
+    totalCount: posts.length,
+  );
 
   @override
   Future<List<SpotModel>> fetchSpots() async => [];

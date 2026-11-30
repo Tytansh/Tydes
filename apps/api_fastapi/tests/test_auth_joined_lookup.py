@@ -7,7 +7,7 @@ import os
 from pathlib import Path
 import sys
 import tempfile
-from threading import Lock
+from threading import RLock
 
 import pytest
 
@@ -42,7 +42,7 @@ class _Database:
         self.sessions = {}
         self.connections = 0
         self.queries = []
-        self.lock = Lock()
+        self.lock = RLock()
 
     def add(self, token="session", identity="viewer", **updates):
         user = _payload(identity, **updates)
@@ -66,6 +66,11 @@ class _Database:
 
             def __exit__(self, *_args):
                 pass
+
+            @contextmanager
+            def transaction(self):
+                with database.lock:
+                    yield
 
             def execute(self, sql, params):
                 normalized = " ".join(sql.split()).lower()
@@ -91,9 +96,12 @@ class _Database:
                             del database.sessions[params[0]]
                         return _Rows()
                     if normalized.startswith("update auth_accounts"):
-                        user, email = params
-                        database.accounts[email]["user_payload"] = deepcopy(user)
-                        return _Rows()
+                        user, email, *_ = params
+                        if "user_payload = user_payload ||" in normalized:
+                            database.accounts[email]["user_payload"].update(deepcopy(user))
+                        else:
+                            database.accounts[email]["user_payload"] = deepcopy(user)
+                        return _Rows({"user_payload": deepcopy(database.accounts[email]["user_payload"])})
                     raise AssertionError(f"Unexpected fixture SQL: {normalized}")
 
         return Connection()

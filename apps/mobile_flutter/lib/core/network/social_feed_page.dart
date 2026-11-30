@@ -37,18 +37,21 @@ class SocialFeedPage {
     this.nextCursor,
     this.engagement,
     this.scopedPostIds = const [],
+    this.totalCount,
   });
 
   final List<SocialFeedEntry> items;
   final String? nextCursor;
   final SocialEngagementModel? engagement;
   final List<String> scopedPostIds;
+  final int? totalCount;
 
   factory SocialFeedPage.fromJson(Map<String, dynamic> json) => SocialFeedPage(
     items: (json['items'] as List<dynamic>)
         .map((item) => SocialFeedEntry.fromJson(item as Map<String, dynamic>))
         .toList(growable: false),
     nextCursor: json['next_cursor'] as String?,
+    totalCount: json['total_count'] as int?,
     engagement: json['engagement'] is Map<String, dynamic>
         ? SocialEngagementModel.fromJson(
             json['engagement'] as Map<String, dynamic>,

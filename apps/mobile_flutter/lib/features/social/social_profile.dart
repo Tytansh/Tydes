@@ -8,29 +8,30 @@ import '../../core/network/api_models.dart';
 import '../../core/network/surf_repository.dart';
 import '../../core/widgets/media_image_strategy.dart';
 
-final followedUserIdsProvider = StateProvider<Set<String>>((ref) => {});
-final followerUserIdsProvider = StateProvider<Set<String>>((ref) => {});
-final blockedUserIdsProvider = StateProvider<Set<String>>((ref) => {});
-final hiddenFollowingUserIdsProvider = StateProvider<Set<String>>((ref) => {});
-final hiddenFollowerUserIdsProvider = StateProvider<Set<String>>((ref) => {});
+Set<String> _emptyAccountSet(Ref ref) {
+  ref.watch(accountSessionRevisionProvider);
+  return {};
+}
+
+final followedUserIdsProvider = StateProvider<Set<String>>(_emptyAccountSet);
+final followerUserIdsProvider = StateProvider<Set<String>>(_emptyAccountSet);
+final blockedUserIdsProvider = StateProvider<Set<String>>(_emptyAccountSet);
+final hiddenFollowingUserIdsProvider = StateProvider<Set<String>>(
+  _emptyAccountSet,
+);
+final hiddenFollowerUserIdsProvider = StateProvider<Set<String>>(
+  _emptyAccountSet,
+);
+final socialActionPendingUserIdsProvider = StateProvider<Set<String>>(
+  _emptyAccountSet,
+);
 final socialRelationshipHydrationProvider = FutureProvider<void>((ref) async {
-  final saved = await ref
-      .watch(demoPersistenceProvider)
-      .loadSocialRelationships();
-  ref.read(hiddenFollowingUserIdsProvider.notifier).state =
-      saved.hiddenFollowingUserIds;
-  ref.read(hiddenFollowerUserIdsProvider.notifier).state =
-      saved.hiddenFollowerUserIds;
-  ref.read(blockedUserIdsProvider.notifier).state = saved.blockedUserIds;
-  try {
-    final relationships = await ref
-        .read(surfRepositoryProvider)
-        .fetchSocialRelationships();
-    _applySocialRelationships(ref, relationships);
-  } catch (_) {
-    ref.read(followedUserIdsProvider.notifier).state = saved.followedUserIds;
-    ref.read(followerUserIdsProvider.notifier).state = {};
-  }
+  final revision = ref.watch(accountSessionRevisionProvider);
+  final relationships = await ref
+      .watch(surfRepositoryProvider)
+      .fetchSocialRelationships();
+  if (ref.read(accountSessionRevisionProvider) != revision) return;
+  _applySocialRelationships(ref, relationships);
 });
 
 const tydesAvatarBackground = Color(0xFFE0F7F4);
@@ -301,24 +302,27 @@ class FollowButton extends ConsumerWidget {
   @override
   Widget build(BuildContext context, WidgetRef ref) {
     final following = _isFollowingUser(ref, userId);
+    final pending = ref
+        .watch(socialActionPendingUserIdsProvider)
+        .contains(userId);
     final button = compact
         ? (following
               ? OutlinedButton(
-                  onPressed: () => _unfollowUser(ref, userId),
+                  onPressed: pending ? null : () => _unfollowUser(ref, userId),
                   child: const Text('Following'),
                 )
               : FilledButton(
-                  onPressed: () => _followUser(ref, userId),
+                  onPressed: pending ? null : () => _followUser(ref, userId),
                   child: const Text('Follow'),
                 ))
         : following
         ? OutlinedButton.icon(
-            onPressed: () => _unfollowUser(ref, userId),
+            onPressed: pending ? null : () => _unfollowUser(ref, userId),
             icon: const Icon(Icons.check_rounded, size: 18),
             label: const Text('Following'),
           )
         : FilledButton.icon(
-            onPressed: () => _followUser(ref, userId),
+            onPressed: pending ? null : () => _followUser(ref, userId),
             icon: const Icon(Icons.person_add_alt_1_rounded, size: 18),
             label: const Text('Follow'),
           );
@@ -384,11 +388,6 @@ class FollowerActions extends ConsumerWidget {
           ),
           onPressed: () {
             final userId = profile.userId;
-            ref.read(hiddenFollowerUserIdsProvider.notifier).state = {
-              ...ref.read(hiddenFollowerUserIdsProvider),
-              userId,
-            };
-            _persistSocialRelationships(ref);
             unawaited(_removeFollowerOnBackend(ref, userId));
           },
           icon: const Icon(Icons.close_rounded),
@@ -425,103 +424,90 @@ bool _isFollowingUser(WidgetRef ref, String userId) {
 }
 
 void _followUser(WidgetRef ref, String userId) {
-  ref.read(blockedUserIdsProvider.notifier).state = {
-    ...ref.read(blockedUserIdsProvider),
-  }..remove(userId);
-  ref.read(hiddenFollowingUserIdsProvider.notifier).state = {
-    ...ref.read(hiddenFollowingUserIdsProvider),
-  }..remove(userId);
-  ref.read(followedUserIdsProvider.notifier).state = {
-    ...ref.read(followedUserIdsProvider),
-    userId,
-  };
-  _persistSocialRelationships(ref);
-  unawaited(_syncFollowToBackend(ref, userId, true));
+  unawaited(setSocialUserFollowing(ref, userId, true));
 }
 
 void _unfollowUser(WidgetRef ref, String userId) {
-  final next = {...ref.read(followedUserIdsProvider)}..remove(userId);
-  ref.read(followedUserIdsProvider.notifier).state = next;
-  if (_defaultFollowedUserIds.contains(userId)) {
-    ref.read(hiddenFollowingUserIdsProvider.notifier).state = {
-      ...ref.read(hiddenFollowingUserIdsProvider),
-      userId,
-    };
-  }
-  _persistSocialRelationships(ref);
-  unawaited(_syncFollowToBackend(ref, userId, false));
+  unawaited(setSocialUserFollowing(ref, userId, false));
 }
 
-Future<void> _syncFollowToBackend(
+Future<bool> setSocialUserFollowing(
   WidgetRef ref,
   String userId,
   bool following,
-) async {
-  try {
-    final relationships = await ref
-        .read(surfRepositoryProvider)
-        .setUserFollow(userId: userId, following: following);
-    _applySocialRelationships(ref, relationships);
-    _persistSocialRelationships(ref);
-  } catch (_) {
-    // Keep the optimistic UI update; the next hydration will reconcile it.
-  }
-}
+) => _confirmedRelationshipAction(
+  ref,
+  userId,
+  () => ref
+      .read(surfRepositoryProvider)
+      .setUserFollow(userId: userId, following: following),
+);
 
 Future<void> _removeFollowerOnBackend(WidgetRef ref, String userId) async {
-  try {
-    final relationships = await ref
-        .read(surfRepositoryProvider)
-        .removeFollower(userId: userId);
-    _applySocialRelationships(ref, relationships);
-    _persistSocialRelationships(ref);
-  } catch (_) {
-    // Local hide remains useful if the network request fails.
-  }
+  await _confirmedRelationshipAction(
+    ref,
+    userId,
+    () => ref.read(surfRepositoryProvider).removeFollower(userId: userId),
+  );
 }
 
-Future<void> blockSocialUser(WidgetRef ref, String userId) async {
-  if (userId.trim().isEmpty) return;
-  ref.read(blockedUserIdsProvider.notifier).state = {
-    ...ref.read(blockedUserIdsProvider),
-    userId,
-  };
-  ref.read(followedUserIdsProvider.notifier).state = {
-    ...ref.read(followedUserIdsProvider),
-  }..remove(userId);
-  ref.read(followerUserIdsProvider.notifier).state = {
-    ...ref.read(followerUserIdsProvider),
-  }..remove(userId);
-  ref.read(hiddenFollowingUserIdsProvider.notifier).state = {
-    ...ref.read(hiddenFollowingUserIdsProvider),
-    userId,
-  };
-  _persistSocialRelationships(ref);
-  try {
-    final relationships = await ref
-        .read(surfRepositoryProvider)
-        .setUserBlocked(userId: userId, blocked: true);
-    _applySocialRelationships(ref, relationships);
-    _persistSocialRelationships(ref);
-  } catch (_) {
-    // Keep the local block active if the network request fails.
-  }
-}
+Future<bool> blockSocialUser(WidgetRef ref, String userId) =>
+    _confirmedRelationshipAction(
+      ref,
+      userId,
+      () => ref
+          .read(surfRepositoryProvider)
+          .setUserBlocked(userId: userId, blocked: true),
+    );
 
-Future<void> unblockSocialUser(WidgetRef ref, String userId) async {
-  if (userId.trim().isEmpty) return;
-  ref.read(blockedUserIdsProvider.notifier).state = {
-    ...ref.read(blockedUserIdsProvider),
-  }..remove(userId);
-  _persistSocialRelationships(ref);
+Future<bool> unblockSocialUser(WidgetRef ref, String userId) =>
+    _confirmedRelationshipAction(
+      ref,
+      userId,
+      () => ref
+          .read(surfRepositoryProvider)
+          .setUserBlocked(userId: userId, blocked: false),
+    );
+
+Future<bool> _confirmedRelationshipAction(
+  WidgetRef ref,
+  String userId,
+  Future<SocialRelationshipModel> Function() action,
+) async {
+  if (userId.trim().isEmpty ||
+      ref.read(socialActionPendingUserIdsProvider).contains(userId)) {
+    return false;
+  }
+  final revision = ref.read(accountSessionRevisionProvider);
+  ref.read(socialActionPendingUserIdsProvider.notifier).state = {
+    ...ref.read(socialActionPendingUserIdsProvider),
+    userId,
+  };
   try {
-    final relationships = await ref
-        .read(surfRepositoryProvider)
-        .setUserBlocked(userId: userId, blocked: false);
+    final relationships = await action();
+    if (!ref.context.mounted ||
+        ref.read(accountSessionRevisionProvider) != revision) {
+      return false;
+    }
     _applySocialRelationships(ref, relationships);
-    _persistSocialRelationships(ref);
-  } catch (_) {
-    // Keep the optimistic unblock; the next hydration will reconcile it.
+    return true;
+  } catch (error) {
+    if (ref.context.mounted &&
+        ref.read(accountSessionRevisionProvider) == revision) {
+      ScaffoldMessenger.of(ref.context).showSnackBar(
+        const SnackBar(
+          content: Text('Could not save this change. Please try again.'),
+        ),
+      );
+    }
+    return false;
+  } finally {
+    if (ref.context.mounted &&
+        ref.read(accountSessionRevisionProvider) == revision) {
+      ref.read(socialActionPendingUserIdsProvider.notifier).state = {
+        ...ref.read(socialActionPendingUserIdsProvider),
+      }..remove(userId);
+    }
   }
 }
 
@@ -535,19 +521,6 @@ void _applySocialRelationships(
       relationships.followerUserIds;
   ref.read(blockedUserIdsProvider.notifier).state =
       relationships.blockedUserIds;
-}
-
-void _persistSocialRelationships(WidgetRef ref) {
-  unawaited(
-    ref
-        .read(demoPersistenceProvider)
-        .saveSocialRelationships(
-          followedUserIds: ref.read(followedUserIdsProvider),
-          hiddenFollowingUserIds: ref.read(hiddenFollowingUserIdsProvider),
-          hiddenFollowerUserIds: ref.read(hiddenFollowerUserIdsProvider),
-          blockedUserIds: ref.read(blockedUserIdsProvider),
-        ),
-  );
 }
 
 void _openDirectChat(BuildContext context, PublicProfilePreview profile) {

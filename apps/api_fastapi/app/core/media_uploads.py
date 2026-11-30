@@ -89,6 +89,9 @@ class UploadReservation:
     chat_import_started_at: datetime | None = None
     media_width: int | None = None
     media_height: int | None = None
+    # Public R2 originals/thumbnails remain immutable pending objects until the
+    # signed PUT expires; only then may cleanup remove their staging copies.
+    pending_deleted_at: datetime | None = None
 
     @property
     def total_bytes(self) -> int:
@@ -177,6 +180,242 @@ class MediaUploadLedger:
             updated = replace(reservation, status=status)
             self._memory[reservation_id] = updated
             return updated
+
+    def cancel_social_upload(self, identifier: str, user_id: str) -> UploadReservation | None:
+        """Cancellation revokes app use, not a still-valid provider write grant.
+
+        Keep bytes charged until cleanup has actually deleted all objects after
+        the grant expires. Completed/attached uploads cannot use this endpoint.
+        """
+        if self.database_url is not None:
+            with self._connect() as connection, connection.transaction():
+                raw = connection.execute("SELECT * FROM media_upload_reservations WHERE id=%s AND user_id=%s FOR UPDATE",
+                                         (identifier, user_id)).fetchone()
+                if raw is None or raw.get("purpose", "social") != "social":
+                    return None
+                row = _reservation_from_row(raw)
+                if row.status in {"complete", "used"}:
+                    raise ValueError("Completed media must be removed through its post or profile.")
+                if row.status in {"deleted", "expired", "abandoned"}:
+                    return row
+                result = connection.execute("UPDATE media_upload_reservations SET status='deletion_pending',updated_at=NOW() WHERE id=%s AND user_id=%s RETURNING *",
+                                            (identifier, user_id)).fetchone()
+                return _reservation_from_row(result)
+        with self._lock:
+            row = self._memory.get(identifier)
+            if row is None or row.user_id != user_id or row.purpose != "social":
+                return None
+            if row.status in {"complete", "used"}:
+                raise ValueError("Completed media must be removed through its post or profile.")
+            if row.status not in {"deleted", "expired", "abandoned"}:
+                row = replace(row, status="deletion_pending")
+                self._memory[identifier] = row
+            return row
+
+    def claim_social_cleanup(self, identifier: str, user_id: str, expected_status: str) -> bool:
+        """A stale cleanup snapshot cannot delete media completed/claimed later."""
+        if expected_status == "used":
+            return False
+        now = datetime.now(timezone.utc)
+        if self.database_url is not None:
+            with self._connect() as connection:
+                row = connection.execute("""UPDATE media_upload_reservations SET status='deletion_pending',updated_at=NOW()
+                    WHERE id=%s AND user_id=%s AND purpose='social' AND status=%s
+                      AND expires_at<=%s AND COALESCE(chat_source_read_expires_at,expires_at)<=%s RETURNING id""",
+                    (identifier, user_id, expected_status, now, now)).fetchone()
+                return row is not None
+        with self._lock:
+            row = self._memory.get(identifier)
+            if (row is None or row.user_id != user_id or row.purpose != "social"
+                    or row.status != expected_status or row.expires_at > now
+                    or (row.chat_source_read_expires_at is not None and row.chat_source_read_expires_at > now)):
+                return False
+            self._memory[identifier] = replace(row, status="deletion_pending")
+            return True
+
+    def promote_social_upload(self, identifier: str, user_id: str, promote) -> UploadReservation:
+        """Serialize R2 copies with cancellation/cleanup, including across workers.
+
+        Provider work uses only this row lock (never the global quota lock).
+        The immutable source makes a copy/thumbnail/commit failure retryable.
+        A cleanup snapshot cannot delete then race a late final-object copy.
+        """
+        def checked(row):
+            if row is None or row.user_id != user_id or row.purpose != "social" or row.storage_provider != "r2":
+                raise ValueError("Upload is unavailable.")
+            if row.status in {"complete", "used"}:
+                return row
+            if row.status != "pending" or row.expires_at <= datetime.now(timezone.utc):
+                raise ValueError("Upload is no longer active.")
+            dimensions = promote(row)
+            return replace(row, status="complete", media_width=dimensions[0] if dimensions else None,
+                           media_height=dimensions[1] if dimensions else None)
+        if self.database_url is not None:
+            with self._connect() as connection, connection.transaction():
+                raw = connection.execute("SELECT * FROM media_upload_reservations WHERE id=%s AND user_id=%s FOR UPDATE",
+                                         (identifier, user_id)).fetchone()
+                row = checked(_reservation_from_row(raw) if raw is not None else None)
+                connection.execute("""UPDATE media_upload_reservations SET status=%s,media_width=%s,
+                    media_height=%s,updated_at=NOW() WHERE id=%s AND user_id=%s""",
+                    (row.status, row.media_width, row.media_height, identifier, user_id))
+                return row
+        with self._lock:
+            row = checked(self._memory.get(identifier))
+            self._memory[identifier] = row
+            return row
+
+    def social_pending_sources_due(self, limit: int = 100) -> list[UploadReservation]:
+        now = datetime.now(timezone.utc)
+        if self.database_url is not None:
+            with self._connect() as connection:
+                rows = connection.execute("""SELECT * FROM media_upload_reservations
+                    WHERE purpose='social' AND storage_provider='r2'
+                      AND status IN ('complete','used') AND pending_deleted_at IS NULL
+                      AND expires_at<=%s ORDER BY expires_at ASC LIMIT %s""", (now, limit)).fetchall()
+            return [_reservation_from_row(row) for row in rows]
+        with self._lock:
+            return [row for row in self._memory.values() if row.purpose == "social"
+                    and row.storage_provider == "r2" and row.status in {"complete", "used"}
+                    and row.pending_deleted_at is None and row.expires_at <= now][:limit]
+
+    def mark_social_pending_deleted(self, identifier: str, user_id: str) -> None:
+        now = datetime.now(timezone.utc)
+        if self.database_url is not None:
+            with self._connect() as connection:
+                row = connection.execute("""UPDATE media_upload_reservations
+                    SET pending_deleted_at=COALESCE(pending_deleted_at,%s),updated_at=NOW()
+                    WHERE id=%s AND user_id=%s AND purpose='social' AND storage_provider='r2'
+                      AND expires_at<=%s RETURNING id""", (now, identifier, user_id, now)).fetchone()
+            if row is None:
+                raise ValueError("Source upload authorization has not expired.")
+            return
+        with self._lock:
+            row = self._memory.get(identifier)
+            if (row is None or row.user_id != user_id or row.purpose != "social"
+                    or row.storage_provider != "r2" or row.expires_at > now):
+                raise ValueError("Source upload authorization has not expired.")
+            self._memory[identifier] = replace(row, pending_deleted_at=row.pending_deleted_at or now)
+
+    def _mutate_social_video(self, identifier: str, user_id: str, transform) -> UploadReservation:
+        """Small row-locked transitions; the callback performs no provider I/O.
+
+        Staging columns retain their historical chat_ prefix, but public and
+        private rows remain disjoint by purpose/provider in every transition.
+        """
+        def checked(raw):
+            row = _reservation_from_row(raw) if self.database_url is not None and raw is not None else raw
+            if (row is None or row.user_id != user_id or row.purpose != "social"
+                    or row.media_type != "video" or row.storage_provider != "bunny_stream"
+                    or row.chat_source_name is None or row.chat_source_bytes <= 0):
+                raise ValueError("Protected video upload is unavailable.")
+            return transform(row)
+        if self.database_url is not None:
+            with self._connect() as connection, connection.transaction():
+                raw = connection.execute("SELECT * FROM media_upload_reservations WHERE id=%s AND user_id=%s FOR UPDATE",
+                                         (identifier, user_id)).fetchone()
+                row = checked(raw)
+                connection.execute("""UPDATE media_upload_reservations SET
+                    status=%s,expected_bytes=%s,total_bytes=%s,external_id=%s,
+                    public_url=%s,thumbnail_public_url=%s,media_width=%s,media_height=%s,
+                    chat_import_state=%s,chat_import_started_at=%s,chat_source_etag=%s,
+                    chat_source_duration_seconds=%s,chat_source_read_expires_at=%s,
+                    chat_source_deleted_at=%s,updated_at=NOW() WHERE id=%s AND user_id=%s""",
+                    (row.status, row.expected_bytes, row.total_bytes, row.external_id,
+                     row.public_url, row.thumbnail_public_url, row.media_width, row.media_height,
+                     row.chat_import_state, row.chat_import_started_at, row.chat_source_etag,
+                     row.chat_source_duration_seconds, row.chat_source_read_expires_at,
+                     row.chat_source_deleted_at, identifier, user_id))
+                return row
+        with self._lock:
+            row = checked(self._memory.get(identifier))
+            self._memory[identifier] = row
+            return row
+
+    def begin_social_video_fetch(self, identifier: str, user_id: str, *, etag: str,
+                                 duration_seconds: float, read_expires_at: datetime) -> bool:
+        now = datetime.now(timezone.utc)
+        if (not isinstance(etag, str) or not re.fullmatch(r'"[0-9a-fA-F]{32}(?:-[1-9][0-9]*)?"', etag)
+                or not isinstance(duration_seconds, (int, float)) or isinstance(duration_seconds, bool)
+                or not math.isfinite(duration_seconds) or not 0 < duration_seconds <= 30.5
+                or read_expires_at.tzinfo is None or read_expires_at <= now):
+            raise ValueError("Validated source metadata is incomplete.")
+        def begin(row):
+            if (row.status != "pending" or row.chat_import_state != "staged" or row.external_id is not None
+                    or row.chat_source_deleted_at is not None or row.expires_at <= datetime.now(timezone.utc)):
+                raise ValueError("Video import has already started or was canceled.")
+            return replace(row, chat_import_state="fetch_started", chat_import_started_at=now,
+                           chat_source_etag=etag, chat_source_duration_seconds=float(duration_seconds),
+                           chat_source_read_expires_at=read_expires_at)
+        try:
+            self._mutate_social_video(identifier, user_id, begin)
+            return True
+        except ValueError:
+            return False
+
+    def record_social_video_fetch_outcome(self, identifier: str, user_id: str, *, accepted: bool) -> None:
+        if not isinstance(accepted, bool):
+            raise ValueError("The fetch outcome must be explicit.")
+        def record(row):
+            if row.chat_import_state != "fetch_started" or row.external_id is not None:
+                return row
+            return replace(row, chat_import_state="fetch_submitted" if accepted else "fetch_rejected",
+                           status=row.status if accepted else "deletion_pending")
+        self._mutate_social_video(identifier, user_id, record)
+
+    def bind_social_video_import(self, identifier: str, user_id: str, video_id: str,
+                                 public_url: str, thumbnail_url: str) -> UploadReservation:
+        if not re.fullmatch(r"[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}", video_id):
+            raise ValueError("Invalid imported video identifier.")
+        def bind(row):
+            if (row.status not in {"pending", "deletion_pending"}
+                    or row.chat_import_state not in {"fetch_started", "fetch_submitted", "imported"}
+                    or row.external_id not in {None, video_id}):
+                raise ValueError("Video import is no longer active.")
+            return replace(row, external_id=video_id, public_url=public_url,
+                           thumbnail_public_url=thumbnail_url, chat_import_state="imported")
+        return self._mutate_social_video(identifier, user_id, bind)
+
+    def finish_social_video(self, identifier: str, user_id: str, *, storage_bytes: int,
+                            width: int | None, height: int | None,
+                            max_storage_bytes: int) -> UploadReservation:
+        if type(storage_bytes) is not int or storage_bytes <= 0:
+            raise ValueError("Video storage metadata is incomplete.")
+        def finish(row):
+            if row.status in {"complete", "used"} and row.expected_bytes == storage_bytes:
+                return row
+            if row.status not in {"pending", "deletion_pending"} or row.chat_import_state != "imported" or row.external_id is None:
+                raise ValueError("Video import is no longer active.")
+            # Truthful accounting even for an oversized provider output: keep
+            # its actual charge until provider deletion has succeeded.
+            return replace(row, expected_bytes=storage_bytes,
+                           status="deletion_pending" if row.status == "deletion_pending" or storage_bytes > max_storage_bytes else "complete",
+                           media_width=width, media_height=height)
+        return self._mutate_social_video(identifier, user_id, finish)
+
+    def social_video_sources_due(self, limit: int = 100) -> list[UploadReservation]:
+        now = datetime.now(timezone.utc)
+        if self.database_url is not None:
+            with self._connect() as connection:
+                rows = connection.execute("""SELECT * FROM media_upload_reservations
+                    WHERE purpose='social' AND media_type='video' AND storage_provider='bunny_stream'
+                      AND chat_source_name IS NOT NULL AND chat_source_deleted_at IS NULL
+                      AND expires_at<=%s AND COALESCE(chat_source_read_expires_at,expires_at)<=%s
+                      AND (status<>'pending' OR chat_import_state IN ('staged','fetch_rejected')
+                        OR LEAST(GREATEST(expires_at,COALESCE(chat_source_read_expires_at,expires_at)) + INTERVAL '1 hour',created_at + INTERVAL '2 hours')<=%s)
+                    ORDER BY expires_at ASC LIMIT %s""", (now, now, now, limit)).fetchall()
+            return [_reservation_from_row(row) for row in rows]
+        with self._lock:
+            return [row for row in self._memory.values() if _staged_social_video(row)
+                    and row.chat_source_deleted_at is None and social_source_can_delete(row, now)
+                    and (row.status != "pending" or row.chat_import_state in {"staged", "fetch_rejected"}
+                         or chat_import_deadline(row) <= now)][:limit]
+
+    def mark_social_video_source_deleted(self, identifier: str, user_id: str) -> None:
+        def deleted(row):
+            if not social_source_can_delete(row):
+                raise ValueError("Source upload authorization has not expired.")
+            return replace(row, chat_source_deleted_at=row.chat_source_deleted_at or datetime.now(timezone.utc))
+        self._mutate_social_video(identifier, user_id, deleted)
 
     def complete_social_bunny_video(
         self, reservation_id: str, user_id: str,
@@ -502,11 +741,33 @@ class MediaUploadLedger:
         return completed
 
     def mark_used(self, user_id: str, media_ids: list[str]) -> None:
-        for media_id in media_ids:
-            reservation = self.get(media_id, user_id)
-            if reservation is None or reservation.purpose != "social":
-                raise ValueError("Private message media cannot be used publicly.")
-            self.set_status(media_id, user_id, "used")
+        """Atomically claim the complete set BEFORE persisting a post.
+
+        A post-write failure may be ambiguous, so a successful claim is never
+        blindly reverted into cleanup eligibility. The retained quota still
+        bounds such orphaned claims, and an owned retry can safely reuse them.
+        """
+        identifiers = list(dict.fromkeys(media_ids))
+        def validate(rows):
+            if len(rows) != len(identifiers) or any(
+                    row.user_id != user_id or row.purpose != "social" or row.status not in {"complete", "used"}
+                    for row in rows):
+                raise ValueError("Upload is missing, was removed, or has not finished.")
+        if not identifiers:
+            return
+        if self.database_url is not None:
+            with self._connect() as connection, connection.transaction():
+                raw = connection.execute("""SELECT * FROM media_upload_reservations
+                    WHERE id=ANY(%s) AND user_id=%s ORDER BY id FOR UPDATE""", (identifiers, user_id)).fetchall()
+                validate([_reservation_from_row(row) for row in raw])
+                connection.execute("""UPDATE media_upload_reservations SET status='used',updated_at=NOW()
+                    WHERE id=ANY(%s) AND user_id=%s""", (identifiers, user_id))
+            return
+        with self._lock:
+            rows = [self._memory[identifier] for identifier in identifiers if identifier in self._memory]
+            validate(rows)
+            for row in rows:
+                self._memory[row.id] = replace(row, status="used")
 
     def validate_chat_media(self, user_id: str, scope_type: str, scope_id: str,
                             media_ids: list[str]) -> list[UploadReservation]:
@@ -708,7 +969,8 @@ class MediaUploadLedger:
                 rows = connection.execute(
                     """
                     SELECT * FROM media_upload_reservations
-                    WHERE (status = 'pending' OR (purpose='chat' AND status IN ('canceled','rejected','failed','deleted')))
+                    WHERE (status = 'pending' OR (purpose='chat' AND status IN ('canceled','rejected','failed','deleted'))
+                      OR (purpose='social' AND status IN ('canceled','rejected','failed')))
                       AND CASE WHEN status='pending' AND chat_source_name IS NOT NULL
                         AND chat_import_state IN ('fetch_started','fetch_submitted','imported')
                         THEN LEAST(GREATEST(expires_at,COALESCE(chat_source_read_expires_at,expires_at)) + INTERVAL '1 hour',created_at + INTERVAL '2 hours')
@@ -723,9 +985,10 @@ class MediaUploadLedger:
             return [
                 reservation
                 for reservation in self._memory.values()
-                if (reservation.status == "pending" or (reservation.purpose == "chat" and reservation.status in {"canceled", "rejected", "failed", "deleted"}))
+                if (reservation.status == "pending" or (reservation.purpose == "chat" and reservation.status in {"canceled", "rejected", "failed", "deleted"})
+                    or (reservation.purpose == "social" and reservation.status in {"canceled", "rejected", "failed"}))
                 and (chat_import_deadline(reservation)
-                     if reservation.status == "pending" and _staged_video(reservation)
+                     if reservation.status == "pending" and (_staged_video(reservation) or _staged_social_video(reservation))
                         and reservation.chat_import_state in {"fetch_started", "fetch_submitted", "imported"}
                      else reservation.expires_at) < now
             ][:limit]
@@ -866,13 +1129,18 @@ class MediaUploadLedger:
                       SELECT user_id,
                         CASE WHEN status IN ('pending','complete','used','deletion_pending')
                           OR (purpose='chat' AND status IN ('canceled','rejected','failed','deleted'))
-                          OR (purpose='chat' AND media_type='video' AND chat_source_name IS NOT NULL
+                          OR (purpose='social' AND status IN ('canceled','rejected','failed'))
+                          OR (purpose IN ('chat','social') AND media_type='video' AND chat_source_name IS NOT NULL
                             AND chat_import_state IN ('fetch_started','fetch_submitted') AND external_id IS NULL)
                           THEN expected_bytes+expected_thumbnail_bytes ELSE 0 END
                         + CASE WHEN chat_source_name IS NOT NULL
                           AND (chat_source_deleted_at IS NULL OR expires_at>%s
                             OR COALESCE(chat_source_read_expires_at,expires_at)>%s)
-                          THEN chat_source_bytes ELSE 0 END AS retained_bytes
+                          THEN chat_source_bytes ELSE 0 END
+                        + CASE WHEN purpose='social' AND storage_provider='r2'
+                          AND pending_deleted_at IS NULL AND pending_name<>final_name
+                          AND status IN ('pending','complete','used','deletion_pending','canceled','rejected','failed')
+                          THEN expected_bytes+expected_thumbnail_bytes ELSE 0 END AS retained_bytes
                       FROM media_upload_reservations
                     ) retained_uploads
                     """,
@@ -951,14 +1219,8 @@ class MediaUploadLedger:
         return reservation
 
     def _connect(self):
-        import psycopg
-        from psycopg.rows import dict_row
-
-        return psycopg.connect(
-            self.database_url,
-            autocommit=False,
-            row_factory=dict_row,
-        )
+        from app.core.database import database_connection
+        return database_connection(self.database_url, autocommit=False)
 
     def _ensure_schema(self) -> None:
         with self._connect() as connection:
@@ -1010,7 +1272,8 @@ class MediaUploadLedger:
                                      ("chat_source_deleted_at", "TIMESTAMPTZ"), ("chat_source_read_expires_at", "TIMESTAMPTZ"),
                                      ("chat_source_etag", "TEXT"), ("chat_source_duration_seconds", "DOUBLE PRECISION"),
                                      ("chat_import_state", "TEXT"), ("chat_import_started_at", "TIMESTAMPTZ"),
-                                     ("media_width", "INTEGER"), ("media_height", "INTEGER")):
+                                     ("media_width", "INTEGER"), ("media_height", "INTEGER"),
+                                     ("pending_deleted_at", "TIMESTAMPTZ")):
                 connection.execute(f"ALTER TABLE media_upload_reservations ADD COLUMN IF NOT EXISTS {name} {definition}")
             connection.execute(
                 """
@@ -1063,11 +1326,12 @@ def _enforce_limits(
         raise UploadQuotaExceeded("Uploads are paused for today. Try again tomorrow.")
     if global_day_bytes + reservation.total_bytes > limits.global_bytes_per_day:
         raise UploadQuotaExceeded("Uploads are paused for today. Try again tomorrow.")
-    if user_retained_bytes + reservation.total_bytes > limits.user_retained_bytes:
+    retained_increment = retained_upload_bytes(reservation)
+    if user_retained_bytes + retained_increment > limits.user_retained_bytes:
         raise UploadQuotaExceeded(
             "Your media storage is full. Delete older posts before uploading more."
         )
-    if retained_bytes + reservation.total_bytes > limits.global_retained_bytes:
+    if retained_bytes + retained_increment > limits.global_retained_bytes:
         raise UploadQuotaExceeded("Uploads are temporarily paused while storage is reviewed.")
 
 
@@ -1108,6 +1372,7 @@ def _reservation_from_row(row) -> UploadReservation:
         ),
         media_width=row.get("media_width"),
         media_height=row.get("media_height"),
+        pending_deleted_at=_aware(row["pending_deleted_at"]) if row.get("pending_deleted_at") else None,
         purpose=str(row.get("purpose") or "social"),
         scope_type=row.get("scope_type"),
         scope_id=row.get("scope_id"),
@@ -1132,6 +1397,18 @@ def _staged_video(row: UploadReservation) -> bool:
             and row.chat_source_name is not None and row.chat_source_bytes > 0)
 
 
+def _staged_social_video(row: UploadReservation) -> bool:
+    return (row.purpose == "social" and row.media_type == "video"
+            and row.storage_provider == "bunny_stream"
+            and row.chat_source_name is not None and row.chat_source_bytes > 0)
+
+
+def social_source_can_delete(row: UploadReservation, now: datetime | None = None) -> bool:
+    now = now or datetime.now(timezone.utc)
+    return (_staged_social_video(row) and row.expires_at <= now
+            and (row.chat_source_read_expires_at is None or row.chat_source_read_expires_at <= now))
+
+
 def chat_source_can_delete(row: UploadReservation, now: datetime | None = None) -> bool:
     now = now or datetime.now(timezone.utc)
     return (_staged_video(row) and row.expires_at <= now
@@ -1146,13 +1423,22 @@ def chat_import_deadline(row: UploadReservation) -> datetime:
 def retained_upload_bytes(row: UploadReservation, now: datetime | None = None) -> int:
     now = now or datetime.now(timezone.utc)
     retained = row.status in {"pending", "complete", "used", "deletion_pending"} or (
-        row.purpose == "chat" and row.status in {"canceled", "rejected", "failed", "deleted"})
-    unknown_fetch = (_staged_video(row) and row.chat_import_state in {"fetch_started", "fetch_submitted"}
+        row.purpose == "chat" and row.status in {"canceled", "rejected", "failed", "deleted"}) or (
+        row.purpose == "social" and row.status in {"canceled", "rejected", "failed"})
+    unknown_fetch = ((_staged_video(row) or _staged_social_video(row)) and row.chat_import_state in {"fetch_started", "fetch_submitted"}
                      and row.external_id is None)
     base = row.expected_bytes + row.expected_thumbnail_bytes if retained or unknown_fetch else 0
     source = (row.chat_source_bytes if row.chat_source_name is not None and (
-        row.chat_source_deleted_at is None or not chat_source_can_delete(row, now)) else 0)
-    return base + source
+        row.chat_source_deleted_at is None or row.expires_at > now
+        or (row.chat_source_read_expires_at is not None and row.chat_source_read_expires_at > now)) else 0)
+    # Until its write grant expires and cleanup succeeds, an R2 upload may have
+    # both its immutable pending source and promoted final copy. Reserve both
+    # from admission so a partial promotion cannot exceed the storage ceiling.
+    public_pending = (row.expected_bytes + row.expected_thumbnail_bytes
+                      if row.purpose == "social" and row.storage_provider == "r2"
+                      and row.pending_name != row.final_name
+                      and row.pending_deleted_at is None and retained else 0)
+    return base + source + public_pending
 
 
 def _validate_video_playback(encoded, mp4_resolution) -> tuple[tuple[str, ...], str]:

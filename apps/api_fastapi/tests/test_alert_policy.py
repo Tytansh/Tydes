@@ -418,6 +418,8 @@ class _PlanningConnection:
     def execute(self, sql, params):
         assert self.active
         self.calls.append((sql, params))
+        if "alert_evaluation_jobs" in sql:
+            return _Rows([])
         if "pg_advisory_xact_lock" in sql:
             return _Rows([])
         if sql.strip().startswith("SELECT"):

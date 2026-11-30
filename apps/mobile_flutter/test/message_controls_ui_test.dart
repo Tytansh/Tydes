@@ -18,8 +18,10 @@ class _Fixture {
       Dio(BaseOptions(baseUrl: 'https://controls.fixture.invalid'))
         ..httpClientAdapter = FakeTransport((request) async {
           if (request.path == '/users/me') return body({'id': 'alice'});
-          if (request.path == '/messages/threads') {
+          if (request.path == '/messages/threads/page') {
             return body({
+              'user_id': 'alice',
+              'next_cursor': null,
               'threads': deleted ? [] : [snapshot(full: false)],
             });
           }
@@ -41,7 +43,7 @@ class _Fixture {
               'deleted': true,
             });
           }
-          if (request.path == '/messages/threads/thread') {
+          if (request.path == '/messages/threads/thread/messages/page') {
             if (pollGate != null) return pollGate!.future;
             return body(snapshot());
           }
@@ -56,6 +58,8 @@ class _Fixture {
   int changes = 0, deletes = 0;
   Completer<ResponseBody>? deleteGate, pollGate;
   Map<String, dynamic> snapshot({bool full = true}) => {
+    'user_id': 'alice',
+    'next_cursor': null,
     'id': 'thread',
     'peer_user_id': 'bob',
     'peer_name': 'Bob',

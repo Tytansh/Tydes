@@ -7,10 +7,10 @@ import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:mobile_flutter/core/network/api_models.dart';
-import 'package:mobile_flutter/core/network/demo_persistence.dart';
 import 'package:mobile_flutter/core/network/surf_repository.dart';
 import 'package:mobile_flutter/core/theme/app_theme.dart';
 import 'package:mobile_flutter/features/admin/admin_users_page.dart';
+import 'auth_session_test.dart' show MemorySessions;
 
 Map<String, dynamic> _reportJson({
   String id = 'report-one',
@@ -63,7 +63,7 @@ SurfRepository _repository(
 ) => SurfRepository(
   Dio(BaseOptions(baseUrl: 'https://test.invalid'))
     ..httpClientAdapter = _Transport(handler),
-  DemoPersistence(),
+  MemorySessions(),
 );
 
 class _ReportServer {

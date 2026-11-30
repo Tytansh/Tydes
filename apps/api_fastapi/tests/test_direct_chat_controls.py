@@ -358,9 +358,10 @@ def test_postgres_mute_is_transactional_and_returns_filtered_confirmed_thread(fa
     connection = Connection()
     repository = object.__new__(PostgresDirectMessageRepository)
     repository.social = SimpleNamespace(_connect=lambda: connection)
-    def confirmed(conn, thread_id, user_id):
+    def confirmed(conn, thread_id, user_id, *, page_size=None):
         assert conn is connection and conn.active
         assert (thread_id, user_id) == ("room", "bob")
+        assert page_size == 30
         if fail:
             raise OSError("Simulated confirmation failure")
         return {"messages": [], "muted": conn.muted}

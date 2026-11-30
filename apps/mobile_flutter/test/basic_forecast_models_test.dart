@@ -453,7 +453,16 @@ void main() {
       await started.future;
       sessions.token = 'replacement-session';
       response.complete(body(_payload()));
-      await expectLater(pending, throwsStateError);
+      await expectLater(
+        pending,
+        throwsA(
+          isA<DioException>().having(
+            (error) => error.error,
+            'session guard',
+            isA<AccountSessionChangedException>(),
+          ),
+        ),
+      );
     },
   );
 

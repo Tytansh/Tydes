@@ -632,7 +632,7 @@ def test_postgres_new_thread_quota_is_locked_initiator_only_and_retries_are_free
             return _Rows()
     connection = ThreadConnection()
     repository = PostgresDirectMessageRepository(SimpleNamespace(_connect=lambda: connection))
-    monkeypatch.setattr(repository, "_get", lambda *_: {"id": "confirmed"})
+    monkeypatch.setattr(repository, "_get", lambda *_, **__: {"id": "confirmed"})
     connection.calls.clear()
     assert repository.ensure_thread("alice", "bob", False) == {"id": "confirmed"}
     assert "pg_advisory_xact_lock" in connection.calls[0][0]

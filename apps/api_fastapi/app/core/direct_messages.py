@@ -15,6 +15,10 @@ from typing import Any
 from fastapi import HTTPException
 
 from app.core.models import User
+from app.core.message_pagination import (
+    InboxWindow, MessageWindow, MESSAGE_PAGE_MAX_SIZE,
+    decode_inbox_cursor, decode_message_cursor, inbox_cursor, message_cursor,
+)
 
 
 def _now() -> datetime:
@@ -126,6 +130,23 @@ class JsonDirectMessageRepository:
                 return None
             return _visible_thread(thread, user_id)
 
+    def get_history_page(self, thread_id: str, user_id: str, *, window: MessageWindow, limit: int) -> dict | None:
+        with self._state() as state:
+            thread = state["threads"].get(thread_id)
+            if thread is None or user_id not in thread["participants"]:
+                return None
+            cutoff = thread["participants"][user_id].get("cleared_sequence", 0)
+            snapshot = window.snapshot if window.snapshot is not None else max(
+                (item["sequence"] for item in thread["messages"]), default=0)
+            messages = sorted((item for item in thread["messages"]
+                               if cutoff < item["sequence"] <= snapshot
+                               and (window.before is None or item["sequence"] < window.before)),
+                              key=lambda item: item["sequence"], reverse=True)[:limit + 1]
+            return {**deepcopy({key: value for key, value in thread.items() if key != "messages"}),
+                    "messages": deepcopy(list(reversed(messages[:limit]))),
+                    "unread_count": _unread(thread, user_id),
+                    "_snapshot_sequence": snapshot, "_has_older": len(messages) > limit}
+
     def get_media_context(self, thread_id: str, user_id: str) -> dict | None:
         """Read membership/consent without copying the conversation's media history."""
         with self._state() as state:
@@ -152,6 +173,30 @@ class JsonDirectMessageRepository:
                  if (visible := _visible_thread(thread, user_id))["messages"]],
                 key=lambda item: item["updated_at"], reverse=True,
             )
+
+    def list_thread_page(self, user_id: str, *, window: InboxWindow, limit: int, peer_resolver=None) -> list[dict]:
+        with self._state() as state:
+            previews = []
+            for thread in state["threads"].values():
+                participant = thread["participants"].get(user_id)
+                updated = datetime.fromisoformat(thread["updated_at"])
+                if participant is None or participant["declined"] or updated > window.snapshot_at:
+                    continue
+                if window.after_at is not None and (updated, thread["id"]) >= (window.after_at, window.after_id):
+                    continue
+                cutoff = participant.get("cleared_sequence", 0)
+                last = next((item for item in reversed(thread["messages"]) if item["sequence"] > cutoff), None)
+                if last is None:
+                    continue
+                peer_id = thread["user_b"] if thread["user_a"] == user_id else thread["user_a"]
+                try:
+                    peer = peer_resolver(peer_id) if peer_resolver is not None else None
+                except HTTPException:
+                    continue
+                previews.append({**deepcopy({key: value for key, value in thread.items() if key != "messages"}),
+                                 "messages": [deepcopy(last)], "unread_count": _unread(thread, user_id), "_peer": peer})
+            previews.sort(key=lambda thread: (thread["updated_at"], thread["id"]), reverse=True)
+            return previews[:limit]
 
     def unread_threads(self, user_id: str) -> list[dict]:
         return [thread for thread in self.list_threads(user_id)
@@ -311,6 +356,7 @@ class PostgresDirectMessageRepository:
             END; $$''')
             connection.execute("ALTER TABLE direct_message_threads ADD COLUMN IF NOT EXISTS created_by_user_id TEXT")
             connection.execute("CREATE INDEX IF NOT EXISTS direct_message_thread_creation_idx ON direct_message_threads(created_by_user_id, created_at DESC)")
+            connection.execute("CREATE INDEX IF NOT EXISTS direct_message_thread_page_idx ON direct_message_threads(updated_at DESC,id DESC)")
             connection.execute("""CREATE TABLE IF NOT EXISTS direct_message_participants (
                 thread_id TEXT NOT NULL REFERENCES direct_message_threads(id) ON DELETE CASCADE,
                 user_id TEXT NOT NULL, accepted BOOLEAN NOT NULL DEFAULT FALSE,
@@ -329,7 +375,10 @@ class PostgresDirectMessageRepository:
             connection.execute("ALTER TABLE direct_messages ADD COLUMN IF NOT EXISTS attachment JSONB")
             connection.execute("CREATE INDEX IF NOT EXISTS direct_message_daily_idx ON direct_messages(sender_user_id, created_at DESC)")
 
-    def _get(self, connection, thread_id: str, user_id: str, *, all_messages: bool = False) -> dict | None:
+    def _get(
+        self, connection, thread_id: str, user_id: str, *, all_messages: bool = False,
+        page_size: int | None = None, window: MessageWindow | None = None,
+    ) -> dict | None:
         row = connection.execute("""SELECT t.* FROM direct_message_threads t
             JOIN direct_message_participants p ON p.thread_id=t.id
             WHERE t.id=%s AND p.user_id=%s""", (thread_id, user_id)).fetchone()
@@ -340,14 +389,37 @@ class PostgresDirectMessageRepository:
         unread = connection.execute("""SELECT COUNT(*) AS count FROM direct_messages m
             JOIN direct_message_participants p ON p.thread_id=m.thread_id AND p.user_id=%s
             WHERE m.thread_id=%s AND m.sender_user_id<>%s AND m.sequence>GREATEST(p.read_sequence,p.cleared_sequence) AND NOT p.declined""", (user_id, thread_id, user_id)).fetchone()
-        limit = "" if all_messages else " LIMIT 100"
         participant = next(item for item in participants if item["user_id"] == user_id)
-        messages = connection.execute("SELECT * FROM direct_messages WHERE thread_id=%s AND sequence>%s ORDER BY sequence DESC" + limit, (thread_id, participant.get("cleared_sequence", 0))).fetchall()
+        query = "SELECT * FROM direct_messages WHERE thread_id=%s AND sequence>%s"
+        parameters = [thread_id, participant.get("cleared_sequence", 0)]
+        snapshot = None
+        if page_size is not None:
+            window = window or MessageWindow()
+            snapshot = window.snapshot
+            if snapshot is None:
+                latest = connection.execute("SELECT COALESCE(MAX(sequence),0) AS sequence FROM direct_messages WHERE thread_id=%s", (thread_id,)).fetchone()
+                snapshot = int(latest["sequence"])
+            query += " AND sequence<=%s"
+            parameters.append(snapshot)
+            if window.before is not None:
+                query += " AND sequence<%s"
+                parameters.append(window.before)
+        query += " ORDER BY sequence DESC"
+        if page_size is not None:
+            query += " LIMIT %s"
+            parameters.append(page_size + 1)
+        elif not all_messages:
+            query += " LIMIT 100"
+        messages = connection.execute(query, tuple(parameters)).fetchall()
+        has_older = page_size is not None and len(messages) > page_size
+        if page_size is not None:
+            messages = messages[:page_size]
         return {
             **dict(row), "created_at": _iso(row["created_at"]), "updated_at": _iso(row["updated_at"]),
             "participants": {item["user_id"]: {"accepted": item["accepted"], "declined": item["declined"], "read_sequence": item["read_sequence"], "cleared_sequence": item.get("cleared_sequence", 0), "muted": item.get("muted", False)} for item in participants},
             "messages": [{**dict(item), "created_at": _iso(item["created_at"])} for item in reversed(messages)],
             "unread_count": int(unread["count"]),
+            **({"_snapshot_sequence": snapshot, "_has_older": has_older} if page_size is not None else {}),
         }
 
     def ensure_thread(self, user_id: str, peer_id: str, recipient_accepts: bool) -> dict:
@@ -364,11 +436,15 @@ class PostgresDirectMessageRepository:
             for participant, accepted in [(user_id, True), (peer_id, recipient_accepts)]:
                 connection.execute("INSERT INTO direct_message_participants(thread_id,user_id,accepted) VALUES(%s,%s,%s) ON CONFLICT DO NOTHING", (identifier, participant, accepted))
             connection.execute("UPDATE direct_message_participants SET accepted=TRUE,declined=FALSE WHERE thread_id=%s AND user_id=%s", (identifier, user_id))
-            return self._get(connection, identifier, user_id)
+            return self._get(connection, identifier, user_id, page_size=30)
 
     def get_thread(self, thread_id: str, user_id: str) -> dict | None:
         with self.social._connect() as connection:
             return self._get(connection, thread_id, user_id)
+
+    def get_history_page(self, thread_id: str, user_id: str, *, window: MessageWindow, limit: int) -> dict | None:
+        with self.social._connect() as connection:
+            return self._get(connection, thread_id, user_id, page_size=limit, window=window)
 
     def get_media_context(self, thread_id: str, user_id: str) -> dict | None:
         """Attachment authorization needs no unread aggregate or message bodies."""
@@ -400,10 +476,16 @@ class PostgresDirectMessageRepository:
         return bool(row and row["present"])
 
     def list_threads(self, user_id: str) -> list[dict]:
+        return self._list_thread_candidates(user_id)
+
+    def list_thread_page(self, user_id: str, *, window: InboxWindow, limit: int, peer_resolver=None) -> list[dict]:
+        return self._list_thread_candidates(user_id, window=window, limit=limit)
+
+    def _list_thread_candidates(self, user_id: str, *, window: InboxWindow | None = None, limit: int = 100) -> list[dict]:
         # One bounded query loads only the last preview per thread. Never fetch
         # a hundred message bodies per inbox row, or perform N+1 user lookups.
         with self.social._connect() as connection:
-            rows = connection.execute("""SELECT t.*, p.accepted, p.declined, p.read_sequence, p.cleared_sequence, p.muted,
+            query = """SELECT t.*, p.accepted, p.declined, p.read_sequence, p.cleared_sequence, p.muted,
                 peer.user_payload AS peer_payload,
                 latest.id AS last_id, latest.sender_user_id AS last_sender,
                 latest.text AS last_text, latest.client_message_id AS last_client_id,
@@ -423,8 +505,19 @@ class PostgresDirectMessageRepository:
                 AND NOT COALESCE((peer.user_payload->>'banned')::boolean,FALSE)
                 AND NOT EXISTS(SELECT 1 FROM social_blocks b
                     WHERE (b.user_id=%s AND b.blocked_user_id=peer.user_payload->>'id')
-                       OR (b.blocked_user_id=%s AND b.user_id=peer.user_payload->>'id'))
-                ORDER BY t.updated_at DESC LIMIT 100""", (user_id,) * 5).fetchall()
+                       OR (b.blocked_user_id=%s AND b.user_id=peer.user_payload->>'id'))"""
+            parameters = [user_id] * 5
+            if window is not None:
+                query += " AND t.updated_at<=%s"
+                parameters.append(window.snapshot_at)
+                if window.after_at is not None:
+                    query += " AND (t.updated_at,t.id)<(%s,%s)"
+                    parameters.extend([window.after_at, window.after_id])
+                query += " ORDER BY t.updated_at DESC,t.id DESC LIMIT %s"
+                parameters.append(limit)
+            else:
+                query += " ORDER BY t.updated_at DESC,t.id DESC LIMIT 100"
+            rows = connection.execute(query, tuple(parameters)).fetchall()
             return [{
                 "id": row["id"], "user_a": row["user_a"], "user_b": row["user_b"],
                 "created_at": _iso(row["created_at"]), "updated_at": _iso(row["updated_at"]),
@@ -527,7 +620,7 @@ class PostgresDirectMessageRepository:
                 WHERE thread_id=%s AND user_id=%s RETURNING thread_id""", (muted, thread_id, user_id)).fetchone()
             if row is None:
                 raise HTTPException(status_code=404, detail="Conversation not found.")
-            return self._get(connection, thread_id, user_id)
+            return self._get(connection, thread_id, user_id, page_size=30)
 
     def clear_thread(self, thread_id: str, user_id: str) -> None:
         with self.social._connect() as connection, connection.transaction():
@@ -593,6 +686,8 @@ class DirectMessageService:
 
     def _message(self, message: dict, user: User, peer: User) -> dict:
         result = {key: message.get(key) for key in ("id", "sender_user_id", "text", "created_at", "client_message_id", "shared_post_id")}
+        if "sequence" in message:
+            result["sequence"] = message["sequence"]
         if message.get("shared_post_id"):
             own = self.store.get_visible_post(message["shared_post_id"], user.id)
             other = self.store.get_visible_post(message["shared_post_id"], peer.id)
@@ -630,7 +725,18 @@ class DirectMessageService:
         peer = self._peer(user, peer_id)
         accepted = user.id in self._relationships(peer_id).get("followed_user_ids", [])
         thread = self.repository.ensure_thread(user.id, peer.id, accepted)
-        return self._summary(thread, user, peer, True)
+        return self._initial_page_summary(thread, user, peer)
+
+    def _initial_page_summary(self, thread: dict, user: User, peer: User) -> dict:
+        result = {"user_id": user.id, **self._summary(thread, user, peer, True), "next_cursor": None}
+        result["messages"] = result["messages"][-30:]
+        if (thread.get("_has_older") or len(thread["messages"]) > 30) and result["messages"]:
+            result["next_cursor"] = message_cursor(
+                user.id, thread["id"],
+                thread.get("_snapshot_sequence") or max(item["sequence"] for item in thread["messages"]),
+                result["messages"][0]["sequence"],
+            )
+        return result
 
     def list_threads(self, user: User) -> dict:
         items = []
@@ -648,6 +754,37 @@ class DirectMessageService:
     def get_thread(self, user: User, thread_id: str) -> dict:
         thread, peer = self._authorized(user, thread_id)
         return self._summary(thread, user, peer, True)
+
+    def history_page(self, user: User, thread_id: str, *, limit: int = 30, cursor: str | None = None) -> dict:
+        if not 1 <= limit <= MESSAGE_PAGE_MAX_SIZE:
+            raise ValueError("Invalid conversation page size.")
+        window = decode_message_cursor(cursor, user.id, thread_id)
+        # Check identity, blocks, bans and membership before fetching bodies.
+        _context, peer = self._authorized(user, thread_id, media_context=True)
+        thread = self.repository.get_history_page(thread_id, user.id, window=window, limit=limit)
+        if thread is None:
+            raise HTTPException(status_code=404, detail="Conversation not found.")
+        result = {"user_id": user.id, **self._summary(thread, user, peer, True), "next_cursor": None}
+        if thread["_has_older"] and thread["messages"]:
+            result["next_cursor"] = message_cursor(
+                user.id, thread_id, thread["_snapshot_sequence"], thread["messages"][0]["sequence"],
+            )
+        return result
+
+    def inbox_page(self, user: User, *, limit: int = 25, cursor: str | None = None) -> dict:
+        if not 1 <= limit <= MESSAGE_PAGE_MAX_SIZE:
+            raise ValueError("Invalid inbox page size.")
+        window = decode_inbox_cursor(cursor, user.id)
+        threads = self.repository.list_thread_page(
+            user.id, window=window, limit=limit + 1, peer_resolver=lambda peer_id: self._peer(user, peer_id),
+        )
+        items = []
+        for thread in threads[:limit]:
+            peer_id = thread["user_b"] if thread["user_a"] == user.id else thread["user_a"]
+            peer = thread.get("_peer") or self._peer(user, peer_id)
+            items.append(self._summary(thread, user, peer))
+        cursor = inbox_cursor(user.id, window, threads[limit - 1]) if len(threads) > limit else None
+        return {"user_id": user.id, "threads": items, "next_cursor": cursor}
 
     def send(self, user: User, thread_id: str, text: str, client_id: str, shared_post_id: str | None, attachment_id: str | None = None) -> dict:
         _, peer = self._authorized(user, thread_id)
@@ -687,7 +824,7 @@ class DirectMessageService:
     def set_muted(self, user: User, thread_id: str, muted: bool) -> dict:
         _, peer = self._authorized(user, thread_id)
         thread = self.repository.set_muted(thread_id, user.id, muted)
-        return {"user_id": user.id, **self._summary(thread, user, peer, True)}
+        return self._initial_page_summary(thread, user, peer)
 
     def clear_thread(self, user: User, thread_id: str) -> dict:
         self._authorized(user, thread_id)

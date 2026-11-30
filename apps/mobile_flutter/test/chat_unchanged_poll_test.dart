@@ -56,6 +56,14 @@ class _PollSession extends DirectMessageSession {
 
   @override
   Future<Map<String, dynamic>> thread(String threadId) async => _copy(snapshot);
+  @override
+  Future<DirectMessageInboxPage> threadsPage({String? cursor}) async =>
+      DirectMessageInboxPage(await threads(), null);
+  @override
+  Future<DirectMessageHistoryPage> historyPage(
+    String threadId, {
+    String? cursor,
+  }) async => DirectMessageHistoryPage(await thread(threadId), null);
 }
 
 class _PollApi extends DirectMessageApi {

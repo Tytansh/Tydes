@@ -84,14 +84,16 @@ def test_bunny_invalid_dimensions_remain_unknown(monkeypatch, width, height, rot
 
 def test_completed_and_used_upload_responses_retain_dimensions_without_refetch(monkeypatch):
     ledger = MediaUploadLedger()
-    row = reservation()
+    row = replace(reservation(), chat_source_name="pending/fixture.mp4", chat_source_bytes=100,
+                  chat_import_state="imported")
     ledger.reserve(row, UploadLimits.from_env())
     provider_calls = []
 
     class Provider:
         def get_video(self, video_id):
             provider_calls.append(video_id)
-            return BunnyVideo(video_id, 3, 18, width=1920, height=1080)
+            return BunnyVideo(video_id, 3, 18, storage_size=100, encode_progress=100,
+                              width=1920, height=1080)
 
         def fallback_url(self, video_id):
             return f"https://video.example/{video_id}/play_720p.mp4"
@@ -157,14 +159,15 @@ def test_completed_dimensions_survive_post_validation_response_and_persisted_rel
 
 
 @pytest.mark.parametrize("video,status,ledger_status", [
-    (BunnyVideo("video-guid", 2, 18, width=1920, height=1080), 425, "pending"),
-    (BunnyVideo("video-guid", 5, 18, width=1920, height=1080), 400, "rejected"),
-    (BunnyVideo("video-guid", 3, 31, width=1920, height=1080), 400, "rejected"),
-    (BunnyVideo("video-guid", 3, None, width=1920, height=1080), 400, "rejected"),
+    (BunnyVideo("video-guid", 2, 18, storage_size=100, encode_progress=100, width=1920, height=1080), 425, "pending"),
+    (BunnyVideo("video-guid", 5, 18, storage_size=100, encode_progress=100, width=1920, height=1080), 400, "deletion_pending"),
+    (BunnyVideo("video-guid", 3, 31, storage_size=100, encode_progress=100, width=1920, height=1080), 400, "deletion_pending"),
+    (BunnyVideo("video-guid", 3, None, storage_size=100, encode_progress=100, width=1920, height=1080), 400, "deletion_pending"),
 ])
 def test_dimensions_do_not_bypass_video_processing_or_duration_limits(monkeypatch, video, status, ledger_status):
     ledger = MediaUploadLedger()
-    row = reservation()
+    row = replace(reservation(), chat_source_name="pending/fixture.mp4", chat_source_bytes=100,
+                  chat_import_state="imported")
     ledger.reserve(row, UploadLimits.from_env())
     monkeypatch.setattr(social_router, "upload_ledger", ledger)
     monkeypatch.setattr(social_router, "BunnyStreamClient", lambda: SimpleNamespace(

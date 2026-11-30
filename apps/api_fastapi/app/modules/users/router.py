@@ -115,6 +115,13 @@ def update_me(payload: UpdateProfileRequest, user=Depends(require_authenticated_
         if old_cover_id and old_cover_id not in new_media_ids:
             replaced_media_ids.append(old_cover_id)
 
+    try:
+        # Claim the whole attachment set before the profile can reference it.
+        # A stale cleanup snapshot must not remove a newly selected avatar.
+        # Keep the claim on ambiguous persistence failures, as with posts.
+        upload_ledger.mark_used(user.id, new_media_ids)
+    except ValueError as error:
+        raise HTTPException(409, str(error)) from error
     updated = store.update_profile(
         display_name=display_name,
         handle=handle,
@@ -124,7 +131,6 @@ def update_me(payload: UpdateProfileRequest, user=Depends(require_authenticated_
         avatar_url=payload.avatar_url,
         cover_url=payload.cover_url,
     )
-    upload_ledger.mark_used(user.id, new_media_ids)
     queue_post_media_deletion(user.id, replaced_media_ids)
     return updated
 
@@ -141,7 +147,7 @@ def _validate_profile_media(
     if not url:
         raise HTTPException(status_code=400, detail=f"The {label} URL is missing.")
     reservation = upload_ledger.get(media_id, user_id)
-    if reservation is None or reservation.status not in {"complete", "used"}:
+    if reservation is None or reservation.purpose != "social" or reservation.status not in {"complete", "used"}:
         raise HTTPException(status_code=400, detail=f"The {label} upload is incomplete.")
     if reservation.media_type != "photo" or url not in {
         reservation.public_url,

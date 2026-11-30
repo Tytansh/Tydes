@@ -43,6 +43,40 @@ def revenuecat_entitlement_id() -> str:
     return os.getenv("REVENUECAT_ENTITLEMENT_ID", "premium").strip() or "premium"
 
 
+def _production_purchase_allowed(subscriber: dict, entitlement: dict, app_user_id: str) -> bool:
+    """The sync/read paths enforce source policy too, not only webhooks.
+
+    RevenueCat v1 puts environment on the product purchase, not normally on
+    the entitlement. Unknown metadata is a verification failure, not a grant.
+    """
+    product = entitlement.get("product_identifier")
+    if not isinstance(product, str) or not product:
+        return False
+    sandbox = entitlement.get("is_sandbox")
+    if type(sandbox) is not bool:
+        subscriptions = subscriber.get("subscriptions")
+        purchase = subscriptions.get(product) if isinstance(subscriptions, dict) else None
+        if isinstance(purchase, dict):
+            sandbox = purchase.get("is_sandbox")
+        else:
+            one_time = subscriber.get("non_subscriptions")
+            purchases = one_time.get(product) if isinstance(one_time, dict) else None
+            purchase_date = entitlement.get("purchase_date")
+            matching = [item for item in purchases if isinstance(item, dict)
+                        and isinstance(purchase_date, str)
+                        and item.get("purchase_date") == purchase_date] if isinstance(purchases, list) else []
+            if len(matching) == 1:
+                sandbox = matching[0].get("is_sandbox")
+    if type(sandbox) is not bool:
+        raise RevenueCatVerificationError("Subscription purchase environment could not be verified.")
+    if not sandbox:
+        return True
+    allowed_test_users = {
+        item.strip() for item in os.getenv("REVENUECAT_SANDBOX_USER_IDS", "").split(",") if item.strip()
+    }
+    return app_user_id in allowed_test_users
+
+
 async def fetch_revenuecat_entitlement_active(app_user_id: str) -> bool:
     return (await fetch_revenuecat_subscription(app_user_id)).active
 
@@ -97,7 +131,7 @@ async def fetch_revenuecat_subscription(app_user_id: str) -> RevenueCatSubscript
     if expires_date is None:
         # A non-expiring entitlement still needs a real product identity.
         return RevenueCatSubscription(
-            active=bool(entitlement.get("product_identifier")),
+            active=_production_purchase_allowed(subscriber, entitlement, app_user_id),
             management_url=management_url,
         )
     if not isinstance(expires_date, str) or not expires_date.strip():
@@ -119,7 +153,8 @@ async def fetch_revenuecat_subscription(app_user_id: str) -> RevenueCatSubscript
         except ValueError:
             pass
     return RevenueCatSubscription(
-        active=expires_at > datetime.now(timezone.utc),
+        active=(_production_purchase_allowed(subscriber, entitlement, app_user_id)
+                and expires_at > datetime.now(timezone.utc)),
         expires_at=expires_at,
         management_url=management_url,
     )

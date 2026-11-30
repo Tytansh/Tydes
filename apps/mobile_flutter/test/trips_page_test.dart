@@ -5,6 +5,9 @@ import 'package:mobile_flutter/core/network/api_models.dart';
 import 'package:mobile_flutter/core/network/demo_seed.dart';
 import 'package:mobile_flutter/core/theme/app_theme.dart';
 import 'package:mobile_flutter/features/trips/trips_page.dart';
+import 'package:mobile_flutter/features/social/scoped_post_pagination.dart';
+import 'package:mobile_flutter/features/social/social_feed.dart'
+    show surfInviteRsvpProvider;
 
 void main() {
   test('offline seed includes twenty known Taiwan surf spots', () {
@@ -75,8 +78,8 @@ void main() {
                       'Forecast-model guidance for trip planning, not a safety call.',
                 ),
               ),
-              travelEventsProvider.overrideWith(
-                (_) async => [
+              travelEventPagesProvider.overrideWith(
+                (_, scope) async => [
                   SocialPostModel(
                     id: 'post_uluwatu_event',
                     userId: 'usr_event_host',
@@ -101,16 +104,7 @@ void main() {
                   ),
                 ],
               ),
-              travelEngagementProvider.overrideWith(
-                (_) async => SocialEngagementModel(
-                  likedPostIds: const {},
-                  repostedPostIds: const [],
-                  reposts: const [],
-                  likedCommentIds: const {},
-                  rsvpPostIds: const {},
-                  comments: const [],
-                ),
-              ),
+              surfInviteRsvpProvider.overrideWith((_) => {}),
             ],
             child: MaterialApp(theme: theme, home: const TripsPage()),
           ),

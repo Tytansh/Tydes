@@ -2,6 +2,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 import os
+import re
 from pathlib import Path
 from tempfile import NamedTemporaryFile
 import time
@@ -71,7 +72,7 @@ class R2MediaStorage(MediaStorage):
 
             self._client = boto3.client(
                 "s3",
-                endpoint_url=_r2_endpoint_url(),
+                endpoint_url=getattr(self, "_endpoint_url", None) or _r2_endpoint_url(),
                 aws_access_key_id=_required_env("CLOUDFLARE_R2_ACCESS_KEY_ID"),
                 aws_secret_access_key=_required_env(
                     "CLOUDFLARE_R2_SECRET_ACCESS_KEY"
@@ -82,6 +83,31 @@ class R2MediaStorage(MediaStorage):
                         if getattr(self, "_metadata_probe", False) else None),
             )
         return self._client
+
+    def bounded_metadata_reader(self):
+        """Same server-configured bucket/key space, separate short-timeout SDK.
+
+        Upload signing/copy/deletion keep their normal client. Injected storage
+        adapters can supply their own bounded reader without loading real keys.
+        Private message storage never enters this public-client constructor.
+        """
+        if type(self) is not R2MediaStorage:
+            return self
+        reader = object.__new__(R2MediaStorage)
+        reader.bucket, reader.prefix, reader.public_url = self.bucket, self.prefix, self.public_url
+        endpoint = (getattr(getattr(self._client, "meta", None), "endpoint_url", None)
+                    or getattr(self, "_endpoint_url", None) or _r2_endpoint_url())
+        # Both the validation reader and the later signed source GET use this
+        # exact configured origin, not a URL/bucket supplied in an upload body.
+        reader._endpoint_url = self._endpoint_url = endpoint
+        reader._metadata_probe, reader._client = True, None
+        return reader
+
+    def bind_metadata_version(self, object_name: str, etag: str) -> None:
+        if (not isinstance(etag, str)
+                or not re.fullmatch(r'"[0-9a-fA-F]{32}(?:-[1-9][0-9]*)?"', etag)):
+            raise ValueError("Uploaded video version could not be verified.")
+        self._metadata_object_name, self._metadata_etag = object_name, etag
 
     def store_upload(
         self,
@@ -144,12 +170,29 @@ class R2MediaStorage(MediaStorage):
         )
 
     def read_object_range(self, object_name: str, start: int, end: int) -> bytes:
+        if start < 0 or end < start or end - start + 1 > 8 * 1024 * 1024:
+            raise ValueError("Media metadata range is outside its bounded budget")
+        version = {}
+        if getattr(self, "_metadata_object_name", None) is not None:
+            if self._metadata_object_name != object_name:
+                raise ValueError("Metadata reader is bound to a different object.")
+            version["IfMatch"] = self._metadata_etag
         response = self.client.get_object(
             Bucket=self.bucket,
             Key=self._key(object_name),
             Range=f"bytes={start}-{end}",
+            **version,
         )
-        return bytes(response["Body"].read())
+        body = response["Body"]
+        try:
+            # Even a misbehaving origin that ignores Range cannot make this API
+            # download an entire large original.
+            data = bytes(body.read(end - start + 2))
+            if len(data) > end - start + 1:
+                raise ValueError("Media origin exceeded the metadata range")
+            return data
+        finally:
+            body.close()
 
     def promote_object(
         self,
@@ -166,7 +209,21 @@ class R2MediaStorage(MediaStorage):
             CacheControl="public, max-age=31536000, immutable",
             MetadataDirective="REPLACE",
         )
-        self.delete_object(pending_name)
+        # Keep the immutable source while its signed PUT can still be used.
+        # This makes retry after a thumbnail/copy/DB failure idempotent and
+        # prevents a client recreating an untracked source after deletion.
+        # Ledger-driven cleanup removes it only after the grant expires.
+
+    def signed_read_url(self, object_name: str, *, expires_seconds: int,
+                        etag: str | None = None) -> str:
+        params = {"Bucket": self.bucket, "Key": self._key(object_name),
+                  "ResponseCacheControl": "private, no-store"}
+        if etag is not None:
+            params["IfMatch"] = etag
+        return self.client.generate_presigned_url(
+            "get_object", Params=params,
+            ExpiresIn=expires_seconds, HttpMethod="GET",
+        )
 
     def delete_object(self, object_name: str | None) -> None:
         if object_name is None:

@@ -17,15 +17,20 @@ import 'post_photo_dimensions.dart';
 
 /// The complete composer is loaded only when a person opens Post on the web.
 /// Providers are inherited from the route; the code loader never owns drafts.
-Widget buildPostComposer({required List<SpotModel> spots}) =>
-    _CreatePostPage(spots: spots);
-
-final composerDraftsProvider = StateProvider<List<_ComposerPostDraft>>(
-  (ref) => const [],
+Widget buildPostComposer({required List<SpotModel> spots}) => Consumer(
+  builder: (context, ref, _) => _CreatePostPage(
+    key: ValueKey(ref.watch(accountSessionRevisionProvider)),
+    spots: spots,
+  ),
 );
 
+final composerDraftsProvider = StateProvider<List<_ComposerPostDraft>>((ref) {
+  ref.watch(accountSessionRevisionProvider);
+  return const [];
+});
+
 class _CreatePostPage extends ConsumerStatefulWidget {
-  const _CreatePostPage({required this.spots});
+  const _CreatePostPage({super.key, required this.spots});
 
   final List<SpotModel> spots;
 
@@ -640,6 +645,14 @@ class _CreatePostPageState extends ConsumerState<_CreatePostPage> {
   }
 
   Future<void> _submitPost() async {
+    final sessionRevision = ref.read(accountSessionRevisionProvider);
+    void ensureCurrentComposer() {
+      if (!mounted ||
+          ref.read(accountSessionRevisionProvider) != sessionRevision) {
+        throw const AccountSessionChangedException();
+      }
+    }
+
     final body = _bodyController.text.trim();
     final isSurfInvite = _postType == 'surf_plan';
     if (isSurfInvite && (_spotId == null || _inviteDate == null)) {
@@ -669,6 +682,7 @@ class _CreatePostPageState extends ConsumerState<_CreatePostPage> {
         final video = draft.video;
         if (photo != null) {
           final photoSize = await _pickedVideoSize(photo.fullImage);
+          ensureCurrentComposer();
           var lastPercent = -1;
           _setSubmitStatus(
             'Uploading photo ${index + 1} of ${_media.length}${photoSize == null ? '' : ' (${_formatFileSize(photoSize)})'}...',
@@ -694,8 +708,10 @@ class _CreatePostPageState extends ConsumerState<_CreatePostPage> {
           );
         } else if (video != null) {
           final uploadVideo = await _videoForUpload(video, index);
+          ensureCurrentComposer();
           final videoThumbnail = await _createVideoThumbnail(uploadVideo);
           final videoSize = await _pickedVideoSize(uploadVideo);
+          ensureCurrentComposer();
           if (videoSize != null && videoSize > _maxPostVideoBytes) {
             throw StateError(
               'Videos need to be under ${_formatFileSize(_maxPostVideoBytes)} for now. Try trimming this clip.',
@@ -726,6 +742,7 @@ class _CreatePostPageState extends ConsumerState<_CreatePostPage> {
       }
 
       _setSubmitStatus('Posting...');
+      ensureCurrentComposer();
       await repository.createSocialPost(
         body: body,
         spotId: _spotId,
@@ -739,8 +756,8 @@ class _CreatePostPageState extends ConsumerState<_CreatePostPage> {
             ? _dateOnly(_inviteEndDate!)
             : null,
       );
+      ensureCurrentComposer();
       ref.read(socialRefreshKeyProvider.notifier).state++;
-      if (!mounted) return;
       _discardDraftOnDispose = true;
       if (_activeDraftId != null) {
         ref.read(composerDraftsProvider.notifier).state = [

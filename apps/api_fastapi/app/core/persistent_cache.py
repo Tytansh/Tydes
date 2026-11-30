@@ -79,14 +79,8 @@ class PostgresJsonCache:
         return result.rowcount
 
     def _connect(self):
-        import psycopg
-        from psycopg.rows import dict_row
-
-        return psycopg.connect(
-            self.database_url,
-            autocommit=False,
-            row_factory=dict_row,
-        )
+        from app.core.database import database_connection
+        return database_connection(self.database_url, autocommit=False)
 
     def _cleanup_if_due(self) -> None:
         now = time.monotonic()

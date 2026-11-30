@@ -8,6 +8,7 @@ import '../../core/network/api_models.dart';
 import '../../core/network/spot_catalog_provider.dart';
 import '../../core/network/surf_repository.dart';
 import '../home/home_page.dart';
+import 'favorite_spot_action.dart';
 
 const _favoriteAccent = Color(0xFF2AA7A1);
 
@@ -142,9 +143,8 @@ class _SpotsPageState extends ConsumerState<SpotsPage> {
                     spots: favoriteSpots,
                     isPremium: isPremium,
                     favoriteSpotIds: favoriteSpotIds,
-                    onFavoritePressed: (spotId) => ref
-                        .read(favoriteSpotIdsProvider.notifier)
-                        .toggle(spotId),
+                    onFavoritePressed: (spotId) =>
+                        toggleFavoriteSpot(context, ref, spotId),
                   ),
                   const SizedBox(height: 18),
                 ],
@@ -184,9 +184,8 @@ class _SpotsPageState extends ConsumerState<SpotsPage> {
                         spots: _sortSpots(countries[country]!),
                         isPremium: isPremium,
                         favoriteSpotIds: favoriteSpotIds,
-                        onFavoritePressed: (spotId) => ref
-                            .read(favoriteSpotIdsProvider.notifier)
-                            .toggle(spotId),
+                        onFavoritePressed: (spotId) =>
+                            toggleFavoriteSpot(context, ref, spotId),
                       ),
                     ),
                   ),

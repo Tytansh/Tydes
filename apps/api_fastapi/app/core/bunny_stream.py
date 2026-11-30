@@ -60,38 +60,68 @@ class BunnyStreamClient:
         self.cdn_hostname = _required_env("BUNNY_STREAM_CDN_HOSTNAME").strip("/")
         self.timeout = httpx.Timeout(30.0, connect=15.0)
 
-    def create_upload(self, title: str, *, expires_seconds: int) -> BunnyUploadTarget:
+    def fetch_validated_source(self, source_url: str, title: str, *, etag: str) -> None:
+        """Import an immutable, size-checked original without a client TUS grant.
+
+        The durable ledger records the intent before this one-shot request. An
+        ambiguous response must be reconciled by exact title, never retried.
+        """
+        parsed = urlsplit(source_url)
+        if (parsed.scheme != "https" or not parsed.hostname or parsed.username is not None
+                or parsed.password is not None or parsed.fragment or not parsed.query
+                or not re.fullmatch(r"TYDES social media_[0-9a-f]{16}", title)
+                or not re.fullmatch(r'"[0-9a-fA-F]{32}(?:-[1-9][0-9]*)?"', etag)):
+            raise ValueError("Invalid validated social video source")
         response = httpx.post(
+            f"https://video.bunnycdn.com/library/{self.library_id}/videos/fetch",
+            headers={"AccessKey": self.api_key},
+            json={"url": source_url, "headers": {"If-Match": etag}, "title": title},
+            timeout=self.timeout, follow_redirects=False,
+        )
+        try:
+            payload = response.json()
+        except ValueError:
+            raise RuntimeError("Video import outcome is uncertain") from None
+        if not isinstance(payload, dict):
+            raise RuntimeError("Video import outcome is uncertain")
+        if (response.status_code in {400, 401, 403, 404, 422, 429}
+                and payload.get("success") is False
+                and type(payload.get("statusCode")) is int
+                and payload["statusCode"] == response.status_code):
+            raise BunnyFetchRejected("Video import was rejected")
+        if (response.status_code != 200 or payload.get("success") is not True
+                or type(payload.get("statusCode")) is not int or payload["statusCode"] != 200):
+            raise RuntimeError("Video import outcome is uncertain")
+
+    def resolve_imported_video(self, title: str) -> str | None:
+        if not re.fullmatch(r"TYDES social media_[0-9a-f]{16}", title):
+            raise ValueError("Invalid social video import title")
+        response = httpx.get(
             f"https://video.bunnycdn.com/library/{self.library_id}/videos",
             headers={"AccessKey": self.api_key},
-            json={"title": title},
-            timeout=self.timeout,
+            params={"search": title, "page": 1, "itemsPerPage": 10},
+            timeout=self.timeout, follow_redirects=False,
         )
         response.raise_for_status()
         payload = response.json()
-        video_id = str(payload.get("guid") or payload.get("videoId") or "").strip()
-        if not video_id:
-            raise RuntimeError("Bunny Stream did not return a video ID")
+        if not isinstance(payload, dict):
+            raise RuntimeError("Video import could not be reconciled")
+        total, items = payload.get("totalItems"), payload.get("items")
+        if type(total) is int and total == 0 and items == []:
+            return None
+        if type(total) is not int or total != 1 or not isinstance(items, list) or len(items) != 1:
+            raise RuntimeError("Video import is not uniquely identifiable")
+        item = items[0]
+        if (not isinstance(item, dict) or item.get("title") != title
+                or type(item.get("videoLibraryId")) is not int
+                or str(item["videoLibraryId"]) != self.library_id
+                or not isinstance(item.get("guid"), str)
+                or not re.fullmatch(r"[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}", item["guid"])):
+            raise RuntimeError("Video import identity could not be verified")
+        return item["guid"]
 
-        expires_at = datetime.now(timezone.utc) + timedelta(seconds=expires_seconds)
-        expires = int(expires_at.timestamp())
-        signature = bunny_upload_signature(
-            self.library_id,
-            self.api_key,
-            expires,
-            video_id,
-        )
-        return BunnyUploadTarget(
-            video_id=video_id,
-            url=TUS_UPLOAD_URL,
-            headers={
-                "AuthorizationSignature": signature,
-                "AuthorizationExpire": str(expires),
-                "VideoId": video_id,
-                "LibraryId": self.library_id,
-            },
-            expires_at=expires_at,
-        )
+    def create_upload(self, title: str, *, expires_seconds: int) -> BunnyUploadTarget:
+        raise RuntimeError("Public videos require protected R2 staging, not client TUS grants")
 
     def get_video(self, video_id: str) -> BunnyVideo:
         response = httpx.get(

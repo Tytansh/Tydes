@@ -13,10 +13,12 @@ import '../social/social_feed.dart';
 import '../social/social_profile.dart';
 import '../social/inbox_badges.dart';
 
-final dashboardProvider = FutureProvider(
-  (ref) => ref.watch(surfRepositoryProvider).fetchDashboard(),
-);
+final dashboardProvider = FutureProvider((ref) {
+  ref.watch(accountSessionRevisionProvider);
+  return ref.watch(surfRepositoryProvider).fetchDashboard();
+});
 final meProvider = FutureProvider((ref) {
+  ref.watch(accountSessionRevisionProvider);
   ref.watch(accountVerificationRefreshKeyProvider);
   return ref.watch(surfRepositoryProvider).fetchMe();
 });
@@ -24,6 +26,7 @@ final homeAdsProvider = FutureProvider(
   (ref) => ref.watch(surfRepositoryProvider).fetchAds(),
 );
 final socialProfilesProvider = FutureProvider((ref) {
+  ref.watch(accountSessionRevisionProvider);
   ref.watch(socialRefreshKeyProvider);
   return ref.watch(surfRepositoryProvider).fetchSocialProfiles();
 });
@@ -31,6 +34,7 @@ final socialProfilesProvider = FutureProvider((ref) {
 // Search is not a feed page: retain its existing author-discovery data rather
 // than accidentally treating the first 25 feed activities as a complete list.
 final peopleSearchPostsProvider = FutureProvider((ref) {
+  ref.watch(accountSessionRevisionProvider);
   ref.watch(socialRefreshKeyProvider);
   ref.watch(meProvider.select((account) => account.valueOrNull?.id));
   return ref.watch(surfRepositoryProvider).fetchSocialPosts();

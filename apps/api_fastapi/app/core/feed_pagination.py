@@ -38,6 +38,10 @@ class FeedPage(BaseModel):
     scoped_post_ids: list[str] = Field(default_factory=list)
 
 
+class ProfileFeedPage(FeedPage):
+    total_count: int
+
+
 @dataclass(frozen=True)
 class FeedPosition:
     activity_at: datetime

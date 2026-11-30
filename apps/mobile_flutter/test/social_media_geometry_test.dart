@@ -355,13 +355,11 @@ void main() {
               sessions.token = 'new-test-session';
               return body(_post('old-response', width: 320, height: 320));
             });
-      final post = await SurfRepository(
-        dio,
-        sessions,
-      ).fetchSocialPost('old-response');
+      await expectLater(
+        SurfRepository(dio, sessions).fetchSocialPost('old-response'),
+        throwsA(isA<DioException>()),
+      );
       expect(calls, ['/social/posts/old-response']);
-      expect(post.media.single.width, 320);
-      expect(post.media.single.dimensionsVerified, isFalse);
     },
   );
 
@@ -401,7 +399,7 @@ void main() {
   }
 
   test(
-    'token storage failure preserves successful detail, list and feed reads',
+    'token storage failure fails private detail, list and feed reads closed',
     () async {
       final previousPosts = DemoSeed.posts.toList();
       addTearDown(
@@ -435,13 +433,13 @@ void main() {
               return body(_post('detail'));
             });
       final repository = SurfRepository(dio, _UnreadableSessions());
-      expect((await repository.fetchSocialPost('detail')).id, 'detail');
-      expect((await repository.fetchSocialPosts()).single.id, 'list');
-      expect(
-        (await repository.fetchSocialFeedPage()).items.single.post.id,
-        'feed',
+      await expectLater(
+        repository.fetchSocialPost('detail'),
+        throwsA(anything),
       );
-      expect(calls, ['/social/posts/detail', '/social/posts', '/social/feed']);
+      await expectLater(repository.fetchSocialPosts(), throwsA(anything));
+      await expectLater(repository.fetchSocialFeedPage(), throwsA(anything));
+      expect(calls, isEmpty);
     },
   );
 }

@@ -11,6 +11,32 @@ final directMessageApiProvider = Provider<DirectMessageApi>(
   ),
 );
 
+class DirectMessageInboxPage {
+  const DirectMessageInboxPage(this.threads, this.nextCursor);
+  final List<Map<String, dynamic>> threads;
+  final String? nextCursor;
+}
+
+class DirectMessageHistoryPage {
+  const DirectMessageHistoryPage(this.thread, this.nextCursor);
+  final Map<String, dynamic> thread;
+  final String? nextCursor;
+}
+
+class DirectMessageSessionChanged extends StateError {
+  DirectMessageSessionChanged()
+    : super('Your account changed. Reopen Messages and try again.');
+}
+
+String? _pageCursor(Map<String, dynamic> json) {
+  final cursor = json['next_cursor'];
+  if (cursor == null) return null;
+  if (cursor is! String || cursor.isEmpty || cursor.length > 2048) {
+    throw StateError('The message page response was incomplete.');
+  }
+  return cursor;
+}
+
 /// A conversation is bound to one verified account/token, never the global
 /// device-local demo inbox. Changing accounts invalidates in-flight responses.
 class DirectMessageApi {
@@ -36,9 +62,7 @@ class DirectMessageApi {
         final session = DirectMessageSession(dio, persistence, ownerId, token);
         final user = await session.getMap('/users/me');
         if (user['id'] != ownerId) {
-          throw StateError(
-            'Your account changed. Reopen Messages and try again.',
-          );
+          throw DirectMessageSessionChanged();
         }
         return session;
       }();
@@ -62,7 +86,7 @@ class DirectMessageSession {
 
   Future<void> _checkSession() async {
     if (await persistence.loadAccessToken() != _token) {
-      throw StateError('Your account changed. Reopen Messages and try again.');
+      throw DirectMessageSessionChanged();
     }
   }
 
@@ -70,6 +94,7 @@ class DirectMessageSession {
     String method,
     String path, {
     Map<String, dynamic>? data,
+    Map<String, dynamic>? queryParameters,
     CancelToken? cancelToken,
     Duration? receiveTimeout,
   }) async {
@@ -77,6 +102,7 @@ class DirectMessageSession {
     final response = await dio.request<Map<String, dynamic>>(
       path,
       data: data,
+      queryParameters: queryParameters,
       cancelToken: cancelToken,
       options: Options(
         method: method,
@@ -143,6 +169,41 @@ class DirectMessageSession {
     final items = result['threads'];
     if (items is! List) throw StateError('The inbox response was incomplete.');
     return items.map((item) => Map<String, dynamic>.from(item as Map)).toList();
+  }
+
+  Future<DirectMessageInboxPage> threadsPage({String? cursor}) async {
+    final result = await _request(
+      'GET',
+      '/messages/threads/page',
+      queryParameters: {'limit': 25, 'cursor': ?cursor},
+    );
+    final items = result['threads'];
+    if (result['user_id'] != ownerId || items is! List || items.length > 25) {
+      throw StateError('The inbox page response was incomplete.');
+    }
+    return DirectMessageInboxPage(
+      items.map((item) => Map<String, dynamic>.from(item as Map)).toList(),
+      _pageCursor(result),
+    );
+  }
+
+  Future<DirectMessageHistoryPage> historyPage(
+    String threadId, {
+    String? cursor,
+  }) async {
+    final result = await _request(
+      'GET',
+      '/messages/threads/${Uri.encodeComponent(threadId)}/messages/page',
+      queryParameters: {'limit': 30, 'cursor': ?cursor},
+    );
+    final messages = result['messages'];
+    if (result['user_id'] != ownerId ||
+        result['id'] != threadId ||
+        messages is! List ||
+        messages.length > 30) {
+      throw StateError('The conversation page response was incomplete.');
+    }
+    return DirectMessageHistoryPage(result, _pageCursor(result));
   }
 
   Future<Map<String, dynamic>> ensureThread(String recipientUserId) => _request(

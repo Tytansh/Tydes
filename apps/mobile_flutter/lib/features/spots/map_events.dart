@@ -11,7 +11,7 @@ import '../social/direct_messages_page.dart';
 import '../social/event_chat_page.dart';
 import '../social/social_feed.dart';
 import '../social/social_profile.dart';
-import '../trips/trips_page.dart';
+import '../social/scoped_post_pagination.dart';
 import 'surf_map_markers.dart';
 
 final mapEventPostsProvider = FutureProvider.autoDispose<List<SocialPostModel>>(
@@ -214,8 +214,7 @@ class _MapEventPopupState extends ConsumerState<MapEventPopup> {
       ref.invalidate(mapEventEngagementProvider);
       ref.invalidate(mapEventAttendeesProvider(event.post.id));
       ref.invalidate(mapEventPostsProvider);
-      ref.invalidate(travelEventsProvider);
-      ref.invalidate(travelEngagementProvider);
+      ref.invalidate(travelEventPagesProvider);
       ref.invalidate(joinedEventChatsProvider);
       if (mounted) setState(() => _busy = false);
       if (!joined && mounted) {

@@ -11,6 +11,7 @@ import 'feed_engagement.dart';
 final StateNotifierProvider<FeedPaginationController, FeedPaginationState>
 feedPaginationProvider =
     StateNotifierProvider<FeedPaginationController, FeedPaginationState>((ref) {
+      ref.watch(accountSessionRevisionProvider);
       final refreshKey = ref.watch(socialRefreshKeyProvider);
       final accountId = ref.watch(
         meProvider.select((account) => account.valueOrNull?.id),
@@ -42,6 +43,7 @@ class FeedPaginationState {
     this.isLoadingMore = false,
     this.error,
     this.refreshFailed = false,
+    this.totalCount,
   });
 
   final List<SocialFeedEntry> entries;
@@ -51,6 +53,8 @@ class FeedPaginationState {
   final bool isLoadingMore;
   final Object? error;
   final bool refreshFailed;
+  final int? totalCount;
+  List<SocialPostModel> get posts => _uniquePosts(entries);
 
   bool get canLoadMore =>
       initialized &&
@@ -68,6 +72,7 @@ class FeedPaginationState {
     bool? isLoadingMore,
     Object? error,
     bool? refreshFailed,
+    int? totalCount,
   }) => FeedPaginationState(
     entries: entries ?? this.entries,
     nextCursor: replaceCursor ? nextCursor : this.nextCursor,
@@ -76,6 +81,7 @@ class FeedPaginationState {
     isLoadingMore: isLoadingMore ?? this.isLoadingMore,
     error: error,
     refreshFailed: refreshFailed ?? this.refreshFailed,
+    totalCount: totalCount ?? this.totalCount,
   );
 }
 
@@ -116,6 +122,7 @@ class FeedPaginationController extends StateNotifier<FeedPaginationState> {
         entries: entries,
         nextCursor: page.nextCursor,
         initialized: true,
+        totalCount: page.totalCount,
       );
       return _uniquePosts(entries);
     } catch (error, stackTrace) {
@@ -170,6 +177,7 @@ class FeedPaginationController extends StateNotifier<FeedPaginationState> {
         nextCursor: page.nextCursor,
         replaceCursor: true,
         isLoadingMore: false,
+        totalCount: page.totalCount,
       );
     } catch (error) {
       if (_current(revision)) {
@@ -189,6 +197,26 @@ class FeedPaginationController extends StateNotifier<FeedPaginationState> {
     } else {
       await loadMore(retry: true);
     }
+  }
+
+  /// Update one confirmed item without losing appended pages or row identity.
+  void replacePost(SocialPostModel post) {
+    if (_disposed) return;
+    state = state.update(
+      error: state.error,
+      entries: [
+        for (final entry in state.entries)
+          if (entry.post.id == post.id)
+            SocialFeedEntry(
+              entryId: entry.entryId,
+              post: post,
+              kind: entry.kind,
+              activityAt: entry.activityAt,
+            )
+          else
+            entry,
+      ],
+    );
   }
 
   bool _current(int revision) => !_disposed && revision == _revision;

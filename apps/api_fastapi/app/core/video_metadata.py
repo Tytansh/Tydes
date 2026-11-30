@@ -9,6 +9,36 @@ MP4_DIMENSION_MAX_METADATA_BYTES = 512 * 1024
 MP4_DIMENSION_MAX_TOP_LEVEL_BOXES = 32
 
 
+def mp4_bounded_metadata(storage: R2MediaStorage, object_name: str,
+                         object_size: int) -> tuple[float | None, tuple[int, int] | None]:
+    """Read at most 512 KiB of movie headers, never the original video body.
+
+    This is a pre-import duration check, not a claim to decode arbitrary user
+    input. Bunny's finished duration and storage metadata are checked again.
+    """
+    if object_size <= 0:
+        return None, None
+    offset = 0
+    deadline = time.monotonic() + 3.0
+    for _ in range(MP4_DIMENSION_MAX_TOP_LEVEL_BOXES):
+        if offset + 8 > object_size or time.monotonic() >= deadline:
+            break
+        header = storage.read_object_range(object_name, offset, min(object_size - 1, offset + 15))
+        parsed = _box_header(header, 0, object_size - offset)
+        if parsed is None:
+            break
+        size, kind, header_size = parsed
+        if kind == b"moov":
+            if size > MP4_DIMENSION_MAX_METADATA_BYTES or time.monotonic() >= deadline:
+                break
+            box = storage.read_object_range(object_name, offset, offset + size - 1)
+            if len(box) != size:
+                break
+            return _duration_from_moov(box, header_size), _dimensions_from_moov(box, header_size)
+        offset += size
+    return None, None
+
+
 def mp4_display_dimensions(
     storage: R2MediaStorage,
     object_name: str,

@@ -14,6 +14,7 @@ import '../../core/network/surf_repository.dart';
 import '../home/home_page.dart';
 import '../social/social_profile.dart';
 import 'free_premium_spot_card.dart';
+import 'favorite_spot_action.dart';
 import 'map_events.dart';
 import 'map_pinch_gestures.dart';
 import 'map_layer_switches.dart';
@@ -534,9 +535,8 @@ class _SpotsMapPageState extends ConsumerState<SpotsMapPage> {
                       child: _SelectedMapSpotCard(
                         spot: selectedSpot,
                         isFavorite: favoriteSpotIds.contains(selectedSpot.id),
-                        onFavoritePressed: () => ref
-                            .read(favoriteSpotIdsProvider.notifier)
-                            .toggle(selectedSpot.id),
+                        onFavoritePressed: () =>
+                            toggleFavoriteSpot(context, ref, selectedSpot.id),
                         onOpenPressed: () =>
                             context.push('/spot/${selectedSpot.id}'),
                       ),

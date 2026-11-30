@@ -107,6 +107,7 @@ class _Backend {
     if (existing != null) return existing;
     final message = <String, dynamic>{
       'id': 'message_${++_next}',
+      'sequence': _next,
       'sender_user_id': sender,
       'text': text,
       'client_message_id': clientId,
@@ -120,8 +121,12 @@ class _Backend {
     calls.add(request);
     final user = owner(request);
     if (request.path == '/users/me') return _response({'id': user});
-    if (request.path == '/messages/threads' && request.method == 'GET') {
+    if ((request.path == '/messages/threads/page' ||
+            request.path == '/messages/threads') &&
+        request.method == 'GET') {
       return _response({
+        'user_id': user,
+        'next_cursor': null,
         'threads': exists ? [thread(user, full: false)] : [],
       });
     }
@@ -129,9 +134,10 @@ class _Backend {
       exists = true;
       return _response(thread(user));
     }
-    if (request.path == '/messages/threads/$threadId' &&
+    if ((request.path == '/messages/threads/$threadId/messages/page' ||
+            request.path == '/messages/threads/$threadId') &&
         request.method == 'GET') {
-      return _response(thread(user));
+      return _response({'user_id': user, 'next_cursor': null, ...thread(user)});
     }
     if (request.path.endsWith('/messages')) {
       if (pendingSend != null) return pendingSend!.future;
@@ -227,7 +233,7 @@ void main() {
       'alice',
     );
     expect(
-      backend.calls.any((call) => call.path == '/messages/threads'),
+      backend.calls.any((call) => call.path == '/messages/threads/page'),
       isTrue,
     );
     await tester.pumpWidget(const SizedBox.shrink());

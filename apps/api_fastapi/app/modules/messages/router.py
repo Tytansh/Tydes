@@ -1,4 +1,4 @@
-from fastapi import APIRouter, Depends, HTTPException
+from fastapi import APIRouter, Depends, HTTPException, Query
 from pydantic import BaseModel, ConfigDict, Field, model_validator
 
 from app.core.auth import require_authenticated_user
@@ -6,6 +6,7 @@ from app.core.direct_messages import DirectMessageService, get_direct_message_se
 from app.core.models import User
 from app.core.moderation import ensure_allowed_content
 from app.core.rate_limit import RateLimitRule, api_rate_limiter
+from app.core.message_pagination import MESSAGE_CURSOR_MAX_LENGTH, MESSAGE_PAGE_MAX_SIZE
 from app.modules.messages.media_router import router as media_router
 
 router = APIRouter(prefix="/messages", tags=["messages"])
@@ -74,6 +75,20 @@ def unread_count(user: User = Depends(require_authenticated_user), service: Dire
     return service.unread_count(user)
 
 
+@router.get("/threads/page")
+def list_thread_page(
+    limit: int = Query(default=25, ge=1, le=MESSAGE_PAGE_MAX_SIZE),
+    cursor: str | None = Query(default=None, max_length=MESSAGE_CURSOR_MAX_LENGTH),
+    user: User = Depends(require_authenticated_user),
+    service: DirectMessageService = Depends(get_direct_message_service),
+):
+    _read_limit(user)
+    try:
+        return service.inbox_page(user, limit=limit, cursor=cursor)
+    except ValueError as error:
+        raise HTTPException(status_code=400, detail="Invalid inbox cursor. Refresh messages and try again.") from error
+
+
 @router.post("/threads")
 def start_thread(payload: StartConversation, user: User = Depends(require_authenticated_user), service: DirectMessageService = Depends(get_direct_message_service)):
     api_rate_limiter.enforce(RateLimitRule(scope="messages:start", key=user.id, limit=30, window_seconds=300))
@@ -84,6 +99,21 @@ def start_thread(payload: StartConversation, user: User = Depends(require_authen
 def get_thread(thread_id: str, user: User = Depends(require_authenticated_user), service: DirectMessageService = Depends(get_direct_message_service)):
     _read_limit(user)
     return service.get_thread(user, thread_id)
+
+
+@router.get("/threads/{thread_id}/messages/page")
+def get_history_page(
+    thread_id: str,
+    limit: int = Query(default=30, ge=1, le=MESSAGE_PAGE_MAX_SIZE),
+    cursor: str | None = Query(default=None, max_length=MESSAGE_CURSOR_MAX_LENGTH),
+    user: User = Depends(require_authenticated_user),
+    service: DirectMessageService = Depends(get_direct_message_service),
+):
+    _read_limit(user)
+    try:
+        return service.history_page(user, thread_id, limit=limit, cursor=cursor)
+    except ValueError as error:
+        raise HTTPException(status_code=400, detail="Invalid conversation cursor. Reopen the conversation and try again.") from error
 
 
 @router.post("/threads/{thread_id}/messages")

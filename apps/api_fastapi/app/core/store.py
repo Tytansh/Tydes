@@ -22,9 +22,10 @@ from pydantic import ValidationError
 from app.core.email_sender import send_password_reset_email, send_verification_email
 from app.core import alert_policy
 from app.core.feed_pagination import (
-    FEED_PAGE_MAX_SIZE, FeedEntry, FeedPage, decode_feed_cursor,
+    FEED_PAGE_MAX_SIZE, FeedEntry, FeedPage, FeedWindow, ProfileFeedPage, decode_feed_cursor,
     feed_datetime, feed_position, finish_feed_page,
 )
+from app.core.event_pagination import EventPage, decode_event_cursor, event_scope, finish_event_page
 from app.core.models import (
     AdCard,
     Alert,
@@ -258,10 +259,14 @@ class DemoStore:
             self.user = User.model_validate(user_payload)
             if self.user.banned:
                 raise ValueError("This account has been suspended.")
-            self.user.locale = locale
             access_changed = self._apply_email_access_overrides(normalized_email)
-            self._save_current_account_user()
-            token = self._create_session_token(normalized_email)
+            self.user.locale = locale
+            self._save_current_account_user(fields={"locale"})
+            if self.user.banned:
+                raise ValueError("This account has been suspended.")
+            token = self._create_session_token(
+                normalized_email, expected_user_id=self.user.id, expected_password_hash=password_hash,
+            )
             self._save_state()
             if access_changed:
                 self.reconcile_alert_policy(self.user)
@@ -276,50 +281,37 @@ class DemoStore:
         if self._get_auth_account(normalized_email) is not None:
             raise ValueError("An account already exists for that email. Sign in instead, or use Forgot password to regain access.")
 
-        verification_code = _generate_verification_code()
-        email_result = send_verification_email(normalized_email, verification_code)
-        if not email_result.configured or not email_result.sent:
-            raise RuntimeError("Could not send verification email right now.")
-
-        user = self.user.model_copy(
-            update={
-                "id": f"usr_{secrets.token_urlsafe(8).replace('-', '').replace('_', '')}",
-                "email": normalized_email,
-                "locale": locale,
-                "email_verified": False,
-                "premium": self._email_has_premium_override(normalized_email),
-                "admin_premium": False,
-                "subscription_active": None,
-                "subscription_expires_at": None,
-                "subscription_checked_at": None,
-                "subscription_management_url": None,
-                "banned": False,
-                "display_name": "",
-                "handle": "",
-                "bio": "",
-                "surf_skill": "",
-                "avatar_url": None,
-                "home_region": "",
-                "ads_enabled": not self._email_has_premium_override(normalized_email),
-                "favorite_spot_ids": [],
-                "free_live_spot_id": None,
-                "free_live_spot_changed_at": None,
-            }
+        user = User(
+            id=f"usr_{secrets.token_urlsafe(8).replace('-', '').replace('_', '')}",
+            email=normalized_email, locale=locale, display_name="", handle="",
+            bio="", surf_skill="", home_region="", email_verified=False,
+            premium=self._email_has_premium_override(normalized_email),
+            ads_enabled=not self._email_has_premium_override(normalized_email),
         )
-        self.user = user
         account = {
             "password_hash": _hash_password(password),
-            "user": self.user.model_dump(mode="json"),
+            "user": user.model_dump(mode="json"),
         }
+        # The insert is the authority. A losing concurrent request must stop
+        # before it sends mail, writes proofs, saves a profile or issues a token.
         self._create_auth_account(normalized_email, account)
-        self.capture_email(normalized_email)
-        from app.core.current_email_verification import make_current_email_proof
-        self._set_email_verification_code(
-            normalized_email,
-            make_current_email_proof(user.id, normalized_email, verification_code),
-        )
-        token = self._create_session_token(normalized_email)
-        self._save_state()
+        try:
+            verification_code = _generate_verification_code()
+            email_result = send_verification_email(normalized_email, verification_code)
+            if not email_result.configured or not email_result.sent:
+                raise RuntimeError("Could not send verification email right now.")
+            from app.core.current_email_verification import make_current_email_proof
+            self._set_email_verification_code(
+                normalized_email,
+                make_current_email_proof(user.id, normalized_email, verification_code),
+            )
+            self.user = user
+            self.capture_email(normalized_email)
+            token = self._create_session_token(normalized_email, expected_user_id=self.user.id)
+            self._save_state()
+        except Exception:
+            self._discard_unverified_signup(normalized_email, user.id)
+            raise
         return {
             "session": Session(access_token=token, user=self.user),
             "verification_required": True,
@@ -467,8 +459,8 @@ class DemoStore:
             email = str(user.email).lower()
             self.auth_accounts[email] = account
             self.user = user
-            self.user.locale = locale
             access_changed = self._apply_email_access_overrides(email)
+            self.user.locale = locale
             verification_code = None
             email_result = None
             if not user.email_verified:
@@ -486,8 +478,10 @@ class DemoStore:
                 )
             else:
                 self._set_verified_email(email)
-            self._save_current_account_user()
-            token = self._create_session_token(email)
+            self._save_current_account_user(fields={"locale"})
+            if self.user.banned:
+                raise ValueError("This account has been suspended.")
+            token = self._create_session_token(email, expected_user_id=self.user.id)
             self._save_state()
             if access_changed:
                 self.reconcile_alert_policy(self.user)
@@ -566,23 +560,48 @@ class DemoStore:
 
     def reset_password(self, email: str, code: str, new_password: str) -> Session:
         normalized_email = email.strip().lower()
-        account = self._get_auth_account(normalized_email)
-        if account is None:
-            raise ValueError("No account found for that email.")
-        expected_code = self._get_password_reset_code(normalized_email)
-        if expected_code is None or code.strip() != expected_code:
-            raise ValueError("Invalid password reset code.")
-
-        user_payload = account.get("user")
-        if not isinstance(user_payload, dict):
-            raise ValueError("Account profile is unavailable.")
-
-        self._delete_password_reset_code(normalized_email)
-        self._update_auth_password(normalized_email, _hash_password(new_password))
-        self.user = User.model_validate(user_payload)
+        password_hash = _hash_password(new_password)
+        token = secrets.token_urlsafe(32)
+        token_hash = _hash_token(token)
+        if self.postgres_auth is not None:
+            self.user = self.postgres_auth.reset_password_and_replace_sessions(
+                normalized_email, code, password_hash, token_hash,
+            )
+            self.password_reset_codes.pop(normalized_email, None)
+            account = self.auth_accounts.get(normalized_email)
+            if account is not None:
+                account["password_hash"] = password_hash
+                account["user"] = self.user.model_dump(mode="json")
+            self.session_tokens = {key: value for key, value in self.session_tokens.items()
+                                   if value != normalized_email}
+            self.session_tokens[token_hash] = normalized_email
+        else:
+            # Consume the proof and revoke old tokens under the same local
+            # lock; concurrent confirmations cannot both use the same proof.
+            from copy import deepcopy
+            with self._state_lock:
+                account = self.auth_accounts.get(normalized_email)
+                expected_code = self.password_reset_codes.get(normalized_email)
+                if account is None or expected_code is None or not secrets.compare_digest(code.strip().encode(), expected_code.encode()):
+                    raise ValueError("Invalid or expired password reset code.")
+                self.user = User.model_validate(account["user"])
+                if self.user.banned:
+                    raise ValueError("This account has been suspended.")
+                previous_account = deepcopy(account)
+                previous_sessions = dict(self.session_tokens)
+                try:
+                    self.password_reset_codes.pop(normalized_email)
+                    account["password_hash"] = password_hash
+                    self.session_tokens = {key: value for key, value in self.session_tokens.items()
+                                           if value != normalized_email}
+                    self.session_tokens[token_hash] = normalized_email
+                    self._save_state()
+                except Exception:
+                    self.auth_accounts[normalized_email] = previous_account
+                    self.session_tokens = previous_sessions
+                    self.password_reset_codes[normalized_email] = expected_code
+                    raise
         access_changed = self._apply_email_access_overrides(normalized_email)
-        self._save_current_account_user()
-        token = self._create_session_token(normalized_email)
         self._save_state()
         if access_changed:
             self.reconcile_alert_policy(self.user)
@@ -606,6 +625,9 @@ class DemoStore:
         self.user.home_region = home_region
         self.user.avatar_url = avatar_url
         self.user.cover_url = cover_url
+        self._save_current_account_user(fields={
+            "display_name", "handle", "bio", "surf_skill", "home_region", "avatar_url", "cover_url",
+        })
         for post in self.posts:
             if post.user_id == self.user.id:
                 post.author_name = display_name
@@ -685,18 +707,48 @@ class DemoStore:
         )
         self.user.premium = premium_active
         self.user.ads_enabled = ads_enabled
+        if changed and self.postgres_auth is not None:
+            refreshed = self.postgres_auth.refresh_access_fields(
+                self.user.id, email_override=self._email_has_premium_override(email),
+            )
+            if refreshed is not None:
+                self._cache_current_auth_user(refreshed)
+                self.user = refreshed
+        elif changed:
+            def refresh(user: User) -> None:
+                paid = user.subscription_active
+                if paid is None:
+                    paid = user.premium
+                elif user.subscription_expires_at is not None and user.subscription_expires_at <= datetime.now(timezone.utc):
+                    paid = False
+                user.premium = bool(paid or user.admin_premium or self._email_has_premium_override(user.email))
+                user.ads_enabled = not user.premium
+            self._mutate_account_user(self.user.id, refresh)
         return changed
 
-    def _create_session_token(self, email: str) -> str:
+    def _create_session_token(
+        self, email: str, *, expected_user_id: str | None = None, expected_password_hash: str | None = None,
+    ) -> str:
         token = secrets.token_urlsafe(32)
         token_hash = _hash_token(token)
         normalized_email = email.strip().lower()
-        self.session_tokens[token_hash] = normalized_email
-        if (
-            self.postgres_auth is not None
-            and self.postgres_auth.get_account(normalized_email) is not None
-        ):
-            self.postgres_auth.create_session_hash(token_hash, normalized_email)
+        if self.postgres_auth is not None:
+            if not self.postgres_auth.create_session_hash(
+                token_hash, normalized_email, expected_user_id=expected_user_id,
+                expected_password_hash=expected_password_hash,
+            ):
+                raise ValueError("Account is no longer available. Sign in again.")
+        with self._state_lock:
+            if self.postgres_auth is None and expected_user_id is not None:
+                account = self.auth_accounts.get(normalized_email)
+                payload = account.get("user", {}) if account is not None else {}
+                if payload.get("id") != expected_user_id or payload.get("banned"):
+                    raise ValueError("Account is no longer available. Sign in again.")
+                if expected_password_hash is not None and not secrets.compare_digest(
+                    str(account.get("password_hash", "")), expected_password_hash,
+                ):
+                    raise ValueError("Account is no longer available. Sign in again.")
+            self.session_tokens[token_hash] = normalized_email
         return token
 
     def resolve_session_user(self, token: str) -> User | None:
@@ -706,8 +758,8 @@ class DemoStore:
             if session_account is None:
                 return None
             email, account = session_account
-            # Preserve the existing snapshot used by profile/access persistence;
-            # never read it instead of the fresh joined result for authorization.
+            # Keep the local mirror current, but authorize only from the fresh
+            # joined result, never from this process's cached account snapshot.
             with self._state_lock:
                 self.auth_accounts[email.strip().lower()] = account
         else:
@@ -744,9 +796,9 @@ class DemoStore:
         self.user = resolved_user
         return True
 
-    def _save_current_account_user(self) -> None:
+    def _save_current_account_user(self, *, fields: set[str] | None = None) -> None:
         normalized_email = self.user.email.strip().lower()
-        self._save_auth_account_user(normalized_email, self.user)
+        self._save_auth_account_user(normalized_email, self.user, fields=fields)
 
     def _sync_auth_from_postgres(self) -> None:
         if self.postgres_auth is None:
@@ -773,27 +825,72 @@ class DemoStore:
         account: dict[str, object],
     ) -> None:
         normalized_email = email.strip().lower()
-        self.auth_accounts[normalized_email] = account
         if self.postgres_auth is not None:
             user_payload = account.get("user")
             if not isinstance(user_payload, dict):
                 raise ValueError("Account profile is unavailable.")
-            self.postgres_auth.create_account(
+            created = self.postgres_auth.create_account(
                 normalized_email,
                 str(account.get("password_hash", "")),
                 user_payload,
             )
+            if not created:
+                raise ValueError("An account already exists for that email. Sign in instead, or use Forgot password to regain access.")
+            self.auth_accounts[normalized_email] = account
+        else:
+            with self._state_lock:
+                if normalized_email in self.auth_accounts:
+                    raise ValueError("An account already exists for that email. Sign in instead, or use Forgot password to regain access.")
+                self.auth_accounts[normalized_email] = account
 
-    def _save_auth_account_user(self, email: str, user: User) -> None:
-        normalized_email = email.strip().lower()
-        account = self.auth_accounts.get(normalized_email)
+    def _discard_unverified_signup(self, email: str, user_id: str) -> None:
+        if self.postgres_auth is not None:
+            removed = self.postgres_auth.discard_unverified_signup(email, user_id)
+            if not removed:
+                return
+        with self._state_lock:
+            account = self.auth_accounts.get(email)
+            payload = account.get("user", {}) if account is not None else {}
+            if payload.get("id") != user_id or payload.get("email_verified"):
+                return
+            self.auth_accounts.pop(email, None)
+            self.email_verification_codes.pop(email, None)
+            self.password_reset_codes.pop(email, None)
+            self.session_tokens = {key: value for key, value in self.session_tokens.items() if value != email}
+
+    def _cache_current_auth_user(self, user: User) -> None:
+        account = self.auth_accounts.get(user.email.strip().lower())
         if account is not None:
             account["user"] = user.model_dump(mode="json")
-        if self.postgres_auth is not None and account is not None:
-            self.postgres_auth.save_account_user(
-                normalized_email,
-                user.model_dump(mode="json"),
-            )
+
+    def _save_auth_account_user(
+        self, email: str, user: User, *, fields: set[str] | None = None, protected: bool = False,
+    ) -> None:
+        normalized_email = email.strip().lower()
+        selected = PostgresAuthRepository.PROFILE_FIELDS if fields is None else frozenset(fields)
+        if self.postgres_auth is not None:
+            if protected:
+                raise ValueError("Protected PostgreSQL fields require their owning operation.")
+            updated = self.postgres_auth.save_account_user(normalized_email, user.model_dump(mode="json"), fields=selected)
+            if updated is None:
+                raise ValueError("Account is no longer available. Sign in again.")
+            self._cache_current_auth_user(updated)
+            if self.user.id == updated.id:
+                self.user = updated
+            return
+        if not protected and not selected <= PostgresAuthRepository.PROFILE_FIELDS:
+            raise ValueError("Protected account fields require their owning operation.")
+        with self._state_lock:
+            account = self.auth_accounts.get(normalized_email)
+            payload = account.get("user") if account is not None else None
+            if not isinstance(payload, dict) or payload.get("id") != user.id:
+                return
+            current = dict(payload)
+            values = user.model_dump(mode="json")
+            current.update({field: values[field] for field in selected if field in values})
+            account["user"] = current
+            if self.user.id == user.id:
+                self.user = User.model_validate(current)
 
     def _update_auth_password(self, email: str, password_hash: str) -> None:
         normalized_email = email.strip().lower()
@@ -1362,6 +1459,13 @@ class DemoStore:
         return self.plans
 
     def set_premium_status(self, active: bool) -> User:
+        if self.postgres_auth is not None:
+            def change(user: User) -> None:
+                user.premium = bool(active or user.admin_premium or self._email_has_premium_override(user.email))
+                user.ads_enabled = not user.premium
+            updated = self._mutate_account_user(self.user.id, change)
+            if updated is None:
+                raise ValueError("Account is no longer available.")
         premium_active = (
             active
             or self.user.admin_premium
@@ -1369,6 +1473,10 @@ class DemoStore:
         )
         self.user.premium = premium_active
         self.user.ads_enabled = not premium_active
+        if self.postgres_auth is None:
+            self._save_auth_account_user(
+                self.user.email, self.user, fields={"premium", "ads_enabled"}, protected=True,
+            )
         for post in self.posts:
             if post.user_id == self.user.id:
                 post.author_premium = premium_active
@@ -1383,10 +1491,21 @@ class DemoStore:
         return self.user
 
     def set_subscription_status(self, subscription) -> User:
+        if self.postgres_auth is not None:
+            updated = self.set_user_subscription_status(self.user.id, subscription)
+            if updated is None:
+                raise ValueError("Account is no longer available.")
+            self.user = updated
+            return updated
         self.user.subscription_active = subscription.active
         self.user.subscription_expires_at = subscription.expires_at
         self.user.subscription_checked_at = datetime.now(timezone.utc)
         self.user.subscription_management_url = subscription.management_url
+        self._save_auth_account_user(
+            self.user.email, self.user,
+            fields={"subscription_active", "subscription_expires_at", "subscription_checked_at", "subscription_management_url"},
+            protected=True,
+        )
         return self.set_premium_status(subscription.active)
 
     def set_user_subscription_status(self, user_id: str, subscription) -> User | None:
@@ -1447,51 +1566,66 @@ class DemoStore:
     def add_favorite_spot(self, spot_id: str) -> list[str]:
         if self.get_spot(spot_id) is None:
             return self.user.favorite_spot_ids
-        if spot_id not in self.user.favorite_spot_ids:
-            self.user.favorite_spot_ids.append(spot_id)
-            self._save_state()
+        def add(user: User) -> None:
+            if spot_id not in user.favorite_spot_ids:
+                user.favorite_spot_ids.append(spot_id)
+        self._mutate_account_user(self.user.id, add)
+        self._save_state()
         return self.user.favorite_spot_ids
 
     def remove_favorite_spot(self, spot_id: str) -> list[str]:
-        self.user.favorite_spot_ids = [
-            favorite_id
-            for favorite_id in self.user.favorite_spot_ids
-            if favorite_id != spot_id
-        ]
+        def remove(user: User) -> None:
+            user.favorite_spot_ids = [favorite_id for favorite_id in user.favorite_spot_ids if favorite_id != spot_id]
+        self._mutate_account_user(self.user.id, remove)
         self._save_state()
         return self.user.favorite_spot_ids
 
     def set_free_live_spot(self, spot_id: str) -> User | None:
         if self.get_spot(spot_id) is None:
             return None
-        now = datetime.now(timezone.utc)
-        if self.user.premium:
-            self.user.free_live_spot_id = spot_id
-            self.user.free_live_spot_changed_at = now
-            self._save_state()
-            self.reconcile_alert_policy(self.user)
-            return self.user
-        if (
-            self.user.free_live_spot_id is not None
-            and self.user.free_live_spot_id != spot_id
-        ):
-            changed_at = self.user.free_live_spot_changed_at
-            if changed_at is not None:
-                if changed_at.tzinfo is None:
-                    changed_at = changed_at.replace(tzinfo=timezone.utc)
-                next_change_at = changed_at + FREE_LIVE_SPOT_CHANGE_COOLDOWN
-                if now < next_change_at:
-                    remaining = next_change_at - now
-                    raise ValueError(
-                        "You can change your free premium break again in "
-                        f"{_friendly_duration(remaining)}."
-                    )
-        if self.user.free_live_spot_id != spot_id:
-            self.user.free_live_spot_changed_at = now
-        self.user.free_live_spot_id = spot_id
+        def change(user: User) -> None:
+            now = datetime.now(timezone.utc)
+            if not user.premium and user.free_live_spot_id is not None and user.free_live_spot_id != spot_id:
+                changed_at = user.free_live_spot_changed_at
+                if changed_at is not None:
+                    if changed_at.tzinfo is None:
+                        changed_at = changed_at.replace(tzinfo=timezone.utc)
+                    next_change_at = changed_at + FREE_LIVE_SPOT_CHANGE_COOLDOWN
+                    if now < next_change_at:
+                        raise ValueError("You can change your free premium break again in "
+                                         f"{_friendly_duration(next_change_at - now)}.")
+            if user.premium or user.free_live_spot_id != spot_id:
+                user.free_live_spot_changed_at = now
+            user.free_live_spot_id = spot_id
+        self._mutate_account_user(self.user.id, change)
         self._save_state()
         self.reconcile_alert_policy(self.user)
         return self.user
+
+    def _mutate_account_user(self, user_id: str, mutation) -> User | None:
+        """Run an owned mutation against a fresh row under its lock."""
+        if self.postgres_auth is not None:
+            updated = self.postgres_auth.mutate_current_user(user_id, mutation)
+            if updated is not None:
+                self._cache_current_auth_user(updated)
+                if self.user.id == user_id:
+                    self.user = updated
+            return updated
+        with self._state_lock:
+            account = next((account for account in self.auth_accounts.values()
+                            if isinstance(account.get("user"), dict) and account["user"].get("id") == user_id), None)
+            if account is not None:
+                updated = User.model_validate(account["user"])
+            elif self.user.id == user_id:
+                updated = self.user.model_copy(deep=True)
+            else:
+                return None
+            mutation(updated)
+            if account is not None:
+                account["user"] = updated.model_dump(mode="json")
+            if self.user.id == user_id:
+                self.user = updated
+            return updated
 
     def capture_email(self, email: str) -> dict[str, str]:
         normalized = email.strip().lower()
@@ -1542,41 +1676,55 @@ class DemoStore:
         banned: bool | None = None,
     ) -> User | None:
         if self.postgres_auth is not None:
-            self._sync_auth_from_postgres()
-        for email, account in self.auth_accounts.items():
-            payload = account.get("user")
-            if not isinstance(payload, dict) or payload.get("id") != user_id:
-                continue
-            user = User.model_validate(payload)
-            if premium is not None:
-                user.admin_premium = premium
-                paid = user.subscription_active is True and (
-                    user.subscription_expires_at is None
-                    or user.subscription_expires_at > datetime.now(timezone.utc)
-                )
-                user.premium = premium or paid or self._email_has_premium_override(email)
-                user.ads_enabled = not user.premium
-            if banned is not None:
-                user.banned = banned
-            self._save_auth_account_user(email, user)
+            current = self.get_auth_user_by_id(user_id)
+            if current is None:
+                return None
+            user = self.postgres_auth.update_admin_access(
+                user_id, premium=premium, banned=banned,
+                email_override=self._email_has_premium_override(current.email),
+            )
+            if user is None:
+                return None
+            self._cache_current_auth_user(user)
             if banned:
-                self.session_tokens = {
-                    token_hash: session_email
-                    for token_hash, session_email in self.session_tokens.items()
-                    if session_email != email
-                }
-                if self.postgres_auth is not None:
-                    self.postgres_auth.delete_sessions_for_email(email)
+                self.session_tokens = {key: email for key, email in self.session_tokens.items() if email != user.email}
             if self.postgres_social is not None:
                 self.postgres_social.update_author_snapshots(user)
             if self.user.id == user.id:
-                # _save_state also persists the request user; keep it current
-                # when an administrator changes their own entitlement.
                 self.user = user
             self._save_state()
             self.reconcile_alert_policy(user)
             return user
-        return None
+        with self._state_lock:
+            if self.get_auth_user_by_id(user_id) is None:
+                return None
+            def change(user: User) -> None:
+                if premium is not None:
+                    user.admin_premium = premium
+                    paid = user.subscription_active is True and (
+                        user.subscription_expires_at is None
+                        or user.subscription_expires_at > datetime.now(timezone.utc)
+                    )
+                    user.premium = bool(premium or paid or self._email_has_premium_override(user.email))
+                    user.ads_enabled = not user.premium
+                if banned is not None:
+                    user.banned = banned
+            user = self._mutate_account_user(user_id, change)
+            if user is None:
+                return None
+            if banned:
+                self.session_tokens = {
+                    token_hash: session_email
+                    for token_hash, session_email in self.session_tokens.items()
+                    if session_email != user.email
+                }
+            if self.postgres_social is not None:
+                self.postgres_social.update_author_snapshots(user)
+            if self.user.id == user.id:
+                self.user = user
+            self._save_state()
+            self.reconcile_alert_policy(user)
+            return user
 
     def list_social_profiles(
         self,
@@ -1879,12 +2027,18 @@ class DemoStore:
             for post in posts
         ]
 
-    def list_feed_page(self, viewer_id: str, *, limit: int = 25, cursor: str | None = None) -> FeedPage:
+    def list_feed_page(
+        self, viewer_id: str, *, limit: int = 25, cursor: str | None = None,
+        author_user_id: str | None = None, window: FeedWindow | None = None,
+    ) -> FeedPage:
         if not 1 <= limit <= FEED_PAGE_MAX_SIZE:
             raise ValueError("Invalid feed page size.")
-        window = decode_feed_cursor(cursor, viewer_id)
+        cursor_scope = viewer_id if author_user_id is None else f"profile:{viewer_id}:{author_user_id}"
+        window = window or decode_feed_cursor(cursor, cursor_scope)
         if self.postgres_social is not None:
-            entries = self.postgres_social.list_feed_entries(viewer_id, window=window, limit=limit + 1)
+            entries = self.postgres_social.list_feed_entries(
+                viewer_id, window=window, limit=limit + 1, author_user_id=author_user_id,
+            )
         else:
             visible_posts, _blocked = self._local_feed_visible_posts(viewer_id)
             visible = {
@@ -1894,11 +2048,13 @@ class DemoStore:
             entries = [
                 FeedEntry(entry_id=f"post:{post.id}", post=post, kind="post", activity_at=feed_datetime(post.created_at))
                 for post in visible.values()
+                if author_user_id is None or post.user_id == author_user_id
             ]
             entries.extend(
                 FeedEntry(entry_id=f"repost:{repost.post_id}", post=visible[repost.post_id], kind="repost",
                           activity_at=feed_datetime(repost.created_at))
-                for repost in (self.reposts if viewer_id == self._default_user.id else ())
+                for repost in (self.reposts if viewer_id == self._default_user.id
+                               and author_user_id in {None, viewer_id} else ())
                 if repost.post_id in visible and feed_datetime(repost.created_at) <= window.snapshot_at
             )
             entries = sorted(
@@ -1915,12 +2071,72 @@ class DemoStore:
             entries = [entry.model_copy(update={"post": entry.post.model_copy(update={
                 "media": [media for media in entry.post.media if not is_legacy_backend_media_url(media.url)],
             })}) for entry in entries]
-        page = finish_feed_page(entries, viewer_id=viewer_id, window=window, limit=limit)
+        page = finish_feed_page(entries, viewer_id=cursor_scope, window=window, limit=limit)
         scoped_ids = list(dict.fromkeys(entry.post.id for entry in page.items))
         return page.model_copy(update={
             "engagement": self.social_engagement_state(post_ids=set(scoped_ids)),
             "scoped_post_ids": scoped_ids,
         })
+
+    def list_profile_feed_page(
+        self, viewer_id: str, author_id: str, *, limit: int = 25, cursor: str | None = None,
+    ) -> ProfileFeedPage:
+        window = decode_feed_cursor(cursor, f"profile:{viewer_id}:{author_id}")
+        page = self.list_feed_page(viewer_id, limit=limit, cursor=cursor, author_user_id=author_id, window=window)
+        if self.postgres_social is not None:
+            total = self.postgres_social.count_profile_entries(viewer_id, author_id, snapshot_at=window.snapshot_at)
+        else:
+            visible, _blocked = self._local_feed_visible_posts(viewer_id)
+            visible = {post.id: post for post in visible.values()
+                       if feed_datetime(post.created_at) <= window.snapshot_at}
+            total = sum(post.user_id == author_id for post in visible.values())
+            if author_id == viewer_id == self._default_user.id:
+                total += sum(repost.post_id in visible and feed_datetime(repost.created_at) <= window.snapshot_at
+                             for repost in self.reposts)
+        return ProfileFeedPage(**page.model_dump(), total_count=total)
+
+    def list_event_page(
+        self, viewer_id: str, *, limit: int = 25, cursor: str | None = None,
+        country: str | None = None, region: str | None = None, area: str | None = None,
+    ) -> EventPage:
+        if not 1 <= limit <= FEED_PAGE_MAX_SIZE:
+            raise ValueError("Invalid event page size.")
+        scope = event_scope(country, region, area)
+        window = decode_event_cursor(cursor, viewer_id, scope)
+        filters = [(key, value.strip().casefold()) for key, value in
+                   (("country", country), ("region", region), ("area", area)) if value and value.strip()]
+        spot_ids = ({spot.id for spot in self.spots
+                     if all(getattr(spot, key).strip().casefold() == value for key, value in filters)}
+                    if filters else None)
+        if self.postgres_social is not None:
+            posts, total = self.postgres_social.list_event_page(
+                viewer_id, window=window, limit=limit + 1, spot_ids=spot_ids,
+            )
+        else:
+            visible, _blocked = self._local_feed_visible_posts(viewer_id)
+            posts = [post for post in visible.values()
+                     if post.post_type in {"surf_plan", "looking_for_buddy"} and post.meetup_date is not None
+                     and (post.meetup_end_date or post.meetup_date) >= window.today
+                     and feed_datetime(post.created_at) <= window.snapshot_at
+                     and (spot_ids is None or post.spot_id in spot_ids)]
+            total = len(posts)
+            if window.after is not None:
+                after = window.after
+                posts = [post for post in posts if post.meetup_date > after.day or (
+                    post.meetup_date == after.day and (feed_datetime(post.created_at), post.id) < (after.created_at, after.post_id))]
+            # Upcoming dates ascend; ties retain the existing newest-first order.
+            posts.sort(key=lambda post: (feed_datetime(post.created_at), post.id), reverse=True)
+            posts.sort(key=lambda post: post.meetup_date)
+            posts = [post.model_copy(update={"like_count": 0, "repost_count": 0,
+                     "rsvp_count": len(self.rsvp_user_ids_by_post.get(post.id, set()) - {post.user_id})})
+                     for post in posts[:limit + 1]]
+        if not uses_local_media_storage():
+            posts = [post.model_copy(update={"media": [media for media in post.media
+                     if not is_legacy_backend_media_url(media.url)]}) for post in posts]
+        page = finish_event_page(posts, viewer_id=viewer_id, scope=scope, window=window, limit=limit, total_count=total)
+        ids = [post.id for post in page.items]
+        return page.model_copy(update={"scoped_post_ids": ids,
+                                     "engagement": self.social_engagement_state(post_ids=set(ids))})
 
     def list_upcoming_events(self, *, limit: int = 300) -> list[SocialPost]:
         today = datetime.now(timezone.utc).date()
@@ -2930,7 +3146,8 @@ class DemoStore:
     def _write_state(self) -> None:
         self._repair_demo_user_profile()
         self._sync_demo_user_post_snapshots()
-        self._save_current_account_user()
+        # Auth mutations are persisted by their explicit owning operation.
+        # An unrelated post/cache save must never write a stale User snapshot.
         payload = {
             "user": self.user.model_dump(mode="json"),
             "alerts": [alert.model_dump(mode="json") for alert in self.alerts],

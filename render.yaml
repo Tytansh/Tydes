@@ -5,9 +5,10 @@ services:
     rootDir: apps/api_fastapi
     region: oregon
     plan: starter
-    buildCommand: 'pip install -r requirements.txt'
+    buildCommand: 'pip install --require-hashes -r requirements.txt'
     startCommand: 'uvicorn app.main:app --host 0.0.0.0 --port $PORT --proxy-headers'
-    healthCheckPath: /health
+    healthCheckPath: /health/ready
+    autoDeployTrigger: checksPass
     domains:
       - api.tydes.io
     disk:

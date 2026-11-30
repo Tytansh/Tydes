@@ -1,5 +1,6 @@
 import 'dart:async';
 import 'dart:io';
+import 'package:dio/dio.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:go_router/go_router.dart';
@@ -32,12 +33,18 @@ final directMessageThreadsProvider =
             ref.read(inboxCountsRefreshKeyProvider.notifier).state++,
         onControlsChanged: (pending) =>
             ref.read(dmThreadControlsPendingProvider.notifier).state = pending,
+        onPagesChanged: () => ref.read(dmPageRevisionProvider.notifier).state++,
       ),
     );
 
 final dmInboxStatusProvider = StateProvider<AsyncValue<void>>(
   (ref) => const AsyncData(null),
 );
+
+final dmPageRevisionProvider = StateProvider<int>((ref) {
+  ref.watch(meProvider.select((value) => value.valueOrNull?.id));
+  return 0;
+});
 
 final dmThreadControlsPendingProvider = StateProvider<Set<String>>((ref) {
   ref.watch(meProvider.select((value) => value.valueOrNull?.id));
@@ -160,10 +167,12 @@ class DirectMessageThreadsNotifier
     required void Function(AsyncValue<void>) onStatus,
     required VoidCallback onCountsChanged,
     void Function(Set<String>)? onControlsChanged,
+    VoidCallback? onPagesChanged,
   }) : _api = api,
        _onStatus = onStatus,
        _onCountsChanged = onCountsChanged,
        _onControlsChanged = onControlsChanged,
+       _onPagesChanged = onPagesChanged,
        super(const []) {
     if (ownerId != null) {
       Future.microtask(() => refresh().catchError((Object _) {}));
@@ -176,13 +185,15 @@ class DirectMessageThreadsNotifier
       ownerId = 'test-owner',
       _onStatus = null,
       _onCountsChanged = null,
-      _onControlsChanged = null;
+      _onControlsChanged = null,
+      _onPagesChanged = null;
 
   final DirectMessageApi? _api;
   final String? ownerId;
   final void Function(AsyncValue<void>)? _onStatus;
   final VoidCallback? _onCountsChanged;
   final void Function(Set<String>)? _onControlsChanged;
+  final VoidCallback? _onPagesChanged;
   Future<DirectMessageSession>? _session;
   bool _disposed = false;
   bool _refreshing = false;
@@ -191,6 +202,40 @@ class DirectMessageThreadsNotifier
   final Map<String, String> _sendKeys = {};
   final Set<String> _sending = {};
   final Set<String> _controlsPending = {};
+  String? _inboxCursor;
+  bool _inboxInitialized = false;
+  bool _loadingMoreThreads = false;
+  int _inboxGeneration = 0;
+  Object? inboxPageError;
+  final Map<String, String?> _historyCursors = {};
+  final Set<String> _loadingOlder = {};
+  final Map<String, Object> _historyErrors = {};
+
+  bool get hasMoreThreads => _inboxCursor != null;
+  bool get loadingMoreThreads => _loadingMoreThreads;
+  bool hasOlderMessages(String id) => _historyCursors[id] != null;
+  bool loadingOlderMessages(String id) => _loadingOlder.contains(id);
+  Object? olderMessagesError(String id) => _historyErrors[id];
+
+  void _pagesChanged() {
+    if (!_disposed) _onPagesChanged?.call();
+  }
+
+  bool _accessLost(Object error) =>
+      error is DirectMessageSessionChanged ||
+      (error is DioException &&
+          {401, 403, 404}.contains(error.response?.statusCode));
+
+  void _discardThread(String id) {
+    _revision++;
+    _historyCursors.remove(id);
+    _historyErrors.remove(id);
+    state = [
+      for (final thread in state)
+        if (thread.id != id) thread,
+    ];
+    _pagesChanged();
+  }
 
   Future<DirectMessageSession> _connected() {
     if (_disposed || ownerId == null || _api == null) {
@@ -206,7 +251,12 @@ class DirectMessageThreadsNotifier
     if (_disposed) throw StateError('Your account changed. Reopen Messages.');
   }
 
-  DirectMessageThread _fromServer(Map<String, dynamic> json) {
+  DirectMessageThread _fromServer(
+    Map<String, dynamic> json, {
+    List<DirectChatMessage>? messages,
+    bool olderPage = false,
+    bool replaceHistory = false,
+  }) {
     final id = json['id'];
     final peerId = json['peer_user_id'];
     if (id is! String ||
@@ -217,6 +267,16 @@ class DirectMessageThreadsNotifier
       throw StateError('The conversation response was incomplete.');
     }
     final previous = threadByIdOrHandle(id);
+    final serverMessages = json['messages'] is List
+        ? (json['messages'] as List)
+              .map(
+                (raw) => DirectChatMessage.fromServer(
+                  Map<String, dynamic>.from(raw as Map),
+                  ownerId!,
+                ),
+              )
+              .toList()
+        : null;
     final name = json['peer_name'] as String? ?? 'TYDES surfer';
     final thread = DirectMessageThread(
       id: id,
@@ -225,9 +285,15 @@ class DirectMessageThreadsNotifier
       handle: json['peer_handle'] as String? ?? '',
       initial: _initialFor(name),
       location: 'TYDES',
-      preview: json['preview'] as String? ?? '',
-      time: _messageTime(json['updated_at'] as String?),
-      updatedAt: DateTime.tryParse(json['updated_at'] as String? ?? ''),
+      preview: olderPage && previous != null
+          ? previous.preview
+          : json['preview'] as String? ?? '',
+      time: olderPage && previous != null
+          ? previous.time
+          : _messageTime(json['updated_at'] as String?),
+      updatedAt: olderPage && previous != null
+          ? previous.updatedAt
+          : DateTime.tryParse(json['updated_at'] as String? ?? ''),
       unreadCount: (json['unread_count'] as num?)?.toInt() ?? 0,
       avatarUrl: json['peer_avatar_url'] as String?,
       premium: json['peer_premium'] as bool? ?? false,
@@ -240,16 +306,17 @@ class DirectMessageThreadsNotifier
           false,
       muted: json['muted'] as bool? ?? false,
       cleared: json['cleared'] as bool? ?? false,
-      messages: json['messages'] is List
-          ? (json['messages'] as List)
-                .map(
-                  (raw) => DirectChatMessage.fromServer(
-                    Map<String, dynamic>.from(raw as Map),
-                    ownerId!,
-                  ),
-                )
-                .toList()
-          : previous?.messages ?? const [],
+      messages:
+          messages ??
+          (serverMessages == null
+              ? previous?.messages ?? const []
+              : json['cleared'] == true || replaceHistory
+              ? serverMessages
+              : _mergeDirectMessages(
+                  previous?.messages ?? const [],
+                  serverMessages,
+                  older: olderPage,
+                )),
     );
     // Keep mounted conversation/media subtrees untouched when a poll confirms
     // precisely the same content. Compare values, not just IDs/timestamps:
@@ -276,15 +343,37 @@ class DirectMessageThreadsNotifier
     if (_api == null) return; // Explicit widget-test fixture only.
     if (_refreshing || _controlsPending.isNotEmpty) return;
     _refreshing = true;
+    final generation = background ? _inboxGeneration : ++_inboxGeneration;
     if (!background) _onStatus?.call(const AsyncLoading());
     final revision = _revision;
     try {
-      final items = await (await _connected()).threads();
+      final page = await (await _connected()).threadsPage();
       _check();
       // A slower inbox response must not overwrite a just-confirmed send/read.
-      if (revision == _revision) {
-        final next = items.map(_fromServer).toList();
+      if (revision == _revision && generation == _inboxGeneration) {
+        final first = page.threads.map((item) => _fromServer(item)).toList();
+        final disconnectedSnapshot =
+            state.isNotEmpty &&
+            first.isNotEmpty &&
+            !first.any(
+              (item) => state.any((previous) => previous.id == item.id),
+            );
+        final next = background && _inboxInitialized && page.nextCursor != null
+            ? [
+                ...first,
+                ...state.where(
+                  (item) => !first.any((head) => head.id == item.id),
+                ),
+              ]
+            : first;
         if (!_sameDirectThreads(state, next)) state = next;
+        if (!background || !_inboxInitialized || disconnectedSnapshot) {
+          _inboxCursor = page.nextCursor;
+        }
+        if (page.nextCursor == null) _inboxCursor = null;
+        _inboxInitialized = true;
+        inboxPageError = null;
+        _pagesChanged();
       }
       if (!background || _inboxHasError) {
         _onStatus?.call(const AsyncData(null));
@@ -293,12 +382,59 @@ class DirectMessageThreadsNotifier
       _onCountsChanged?.call();
     } catch (error, stack) {
       if (!_disposed) {
+        if (_accessLost(error)) {
+          state = const [];
+          _historyCursors.clear();
+          _inboxCursor = null;
+          _pagesChanged();
+        }
         _inboxHasError = true;
         _onStatus?.call(AsyncError(error, stack));
       }
       rethrow;
     } finally {
       _refreshing = false;
+    }
+  }
+
+  Future<void> loadMoreThreads() async {
+    final cursor = _inboxCursor;
+    if (_api == null || cursor == null || _refreshing || _loadingMoreThreads) {
+      return;
+    }
+    _loadingMoreThreads = true;
+    inboxPageError = null;
+    final generation = _inboxGeneration;
+    _pagesChanged();
+    try {
+      final page = await (await _connected()).threadsPage(cursor: cursor);
+      _check();
+      if (generation != _inboxGeneration || cursor != _inboxCursor) return;
+      // Paging an immutable inbox snapshot must not replace a newer send or
+      // a control change that completed while this page was in flight.
+      final next = [...state];
+      for (final item in page.threads) {
+        final existing = threadByIdOrHandle(item['id'] as String);
+        if (existing == null) next.add(_fromServer(item));
+      }
+      _inboxCursor = page.nextCursor;
+      if (_inboxCursor == cursor) {
+        throw StateError('The inbox cursor did not advance. Refresh Messages.');
+      }
+      if (!_sameDirectThreads(state, next)) state = next;
+    } catch (error) {
+      if (!_disposed && generation == _inboxGeneration) {
+        inboxPageError = error;
+        if (_accessLost(error)) {
+          state = const [];
+          _historyCursors.clear();
+          _inboxCursor = null;
+        }
+      }
+      rethrow;
+    } finally {
+      _loadingMoreThreads = false;
+      _pagesChanged();
     }
   }
 
@@ -323,16 +459,97 @@ class DirectMessageThreadsNotifier
       throw StateError('This chat is being updated.');
     }
     final revision = _revision;
-    final result = await (await _connected()).thread(threadId);
-    _check();
+    DirectMessageHistoryPage page;
+    try {
+      page = await (await _connected()).historyPage(threadId);
+      _check();
+    } catch (error) {
+      if (!_disposed && _accessLost(error)) _discardThread(threadId);
+      rethrow;
+    }
     if (revision != _revision) {
       final current = threadByIdOrHandle(threadId);
       if (current != null) return current;
       throw StateError('This conversation changed. Reopen Messages.');
     }
-    final thread = _fromServer(result);
+    final previous = threadByIdOrHandle(threadId);
+    final rawMessages = (page.thread['messages'] as List).cast<Map>();
+    final pageIds = rawMessages.map((message) => message['id']).toSet();
+    final disconnectedHistory =
+        previous?.messages.isNotEmpty == true &&
+        pageIds.isNotEmpty &&
+        !previous!.messages.any((message) => pageIds.contains(message.id));
+    final fresh = _fromServer(
+      page.thread,
+      replaceHistory: page.nextCursor == null,
+    );
+    final thread = _fromServer(
+      page.thread,
+      messages: fresh.cleared || page.nextCursor == null
+          ? fresh.messages
+          : _mergeDirectMessages(
+              previous?.messages ?? const [],
+              fresh.messages,
+            ),
+    );
+    if (!_historyCursors.containsKey(threadId) ||
+        fresh.cleared ||
+        disconnectedHistory) {
+      _historyCursors[threadId] = page.nextCursor;
+    }
+    _historyErrors.remove(threadId);
     _accept(thread);
+    _pagesChanged();
     return thread;
+  }
+
+  Future<void> loadOlderMessages(String threadId) async {
+    final cursor = _historyCursors[threadId];
+    if (_api == null ||
+        cursor == null ||
+        _loadingOlder.contains(threadId) ||
+        _controlsPending.contains(threadId)) {
+      return;
+    }
+    _loadingOlder.add(threadId);
+    _historyErrors.remove(threadId);
+    _pagesChanged();
+    try {
+      final page = await (await _connected()).historyPage(
+        threadId,
+        cursor: cursor,
+      );
+      _check();
+      final current = threadByIdOrHandle(threadId);
+      if (current == null || _historyCursors[threadId] != cursor) return;
+      if (page.nextCursor == cursor) {
+        throw StateError(
+          'The conversation cursor did not advance. Reopen Messages.',
+        );
+      }
+      final older = _fromServer(page.thread, olderPage: true);
+      _historyCursors[threadId] = page.nextCursor;
+      _accept(
+        _fromServer(
+          page.thread,
+          olderPage: true,
+          messages: _mergeDirectMessages(
+            current.messages,
+            older.messages,
+            older: true,
+          ),
+        ),
+      );
+    } catch (error) {
+      if (!_disposed) {
+        _historyErrors[threadId] = error;
+        if (_accessLost(error)) _discardThread(threadId);
+      }
+      rethrow;
+    } finally {
+      _loadingOlder.remove(threadId);
+      _pagesChanged();
+    }
   }
 
   Future<void> setMuted(String threadId, bool muted) =>
@@ -347,6 +564,8 @@ class DirectMessageThreadsNotifier
         await session.deleteThread(threadId);
         _check();
         _revision++;
+        _historyCursors.remove(threadId);
+        _historyErrors.remove(threadId);
         state = [
           for (final item in state)
             if (item.id != threadId) item,
@@ -823,91 +1042,100 @@ class _DirectMessagesPageState extends ConsumerState<DirectMessagesPage>
       ),
       body: FeedRefreshIndicator(
         onRefresh: _refreshInbox,
-        child: ListView(
-          key: const PageStorageKey('messages-inbox'),
-          physics: const AlwaysScrollableScrollPhysics(),
-          padding: const EdgeInsets.fromLTRB(20, 8, 20, 24),
-          children: [
-            _SearchField(
-              controller: _searchController,
-              onChanged: (value) => setState(() => _query = value),
-            ),
-            const SizedBox(height: 18),
-            if (inboxStatus.isLoading && threads.isEmpty)
-              const Padding(
-                padding: EdgeInsets.only(bottom: 12),
-                child: LinearProgressIndicator(minHeight: 2),
+        child: NotificationListener<ScrollNotification>(
+          onNotification: (notification) =>
+              _loadMoreInboxOnScroll(notification, ref),
+          child: ListView(
+            key: const PageStorageKey('messages-inbox'),
+            physics: const AlwaysScrollableScrollPhysics(),
+            padding: const EdgeInsets.fromLTRB(20, 8, 20, 24),
+            children: [
+              _SearchField(
+                controller: _searchController,
+                onChanged: (value) => setState(() => _query = value),
               ),
-            if (inboxStatus.hasError)
-              ListTile(
-                title: const Text('Could not refresh messages'),
-                subtitle: Text(friendlyErrorMessage(inboxStatus.error)),
-                trailing: TextButton(
-                  onPressed: () => _refreshInbox().catchError((Object _) {}),
-                  child: const Text('Retry'),
+              const SizedBox(height: 18),
+              if (inboxStatus.isLoading && threads.isEmpty)
+                const Padding(
+                  padding: EdgeInsets.only(bottom: 12),
+                  child: LinearProgressIndicator(minHeight: 2),
                 ),
-              ),
-            Row(
-              children: [
-                Text('Primary', style: Theme.of(context).textTheme.titleLarge),
-                const Spacer(),
-                TextButton(
-                  onPressed: () => Navigator.of(context).push(
-                    MaterialPageRoute<void>(
-                      builder: (_) =>
-                          _MessageRequestsPage(requestThreads: requestThreads),
+              if (inboxStatus.hasError)
+                ListTile(
+                  title: const Text('Could not refresh messages'),
+                  subtitle: Text(friendlyErrorMessage(inboxStatus.error)),
+                  trailing: TextButton(
+                    onPressed: () => _refreshInbox().catchError((Object _) {}),
+                    child: const Text('Retry'),
+                  ),
+                ),
+              Row(
+                children: [
+                  Text(
+                    'Primary',
+                    style: Theme.of(context).textTheme.titleLarge,
+                  ),
+                  const Spacer(),
+                  TextButton(
+                    onPressed: () => Navigator.of(context).push(
+                      MaterialPageRoute<void>(
+                        builder: (_) => _MessageRequestsPage(
+                          requestThreads: requestThreads,
+                        ),
+                      ),
+                    ),
+                    child: Text(
+                      requestThreads.isEmpty
+                          ? 'Requests'
+                          : 'Requests ${requestThreads.length}',
                     ),
                   ),
-                  child: Text(
-                    requestThreads.isEmpty
-                        ? 'Requests'
-                        : 'Requests ${requestThreads.length}',
-                  ),
-                ),
-              ],
-            ),
-            const SizedBox(height: 6),
-            if (filteredThreads.isEmpty)
-              const _EmptyMessagesCard()
-            else
-              ...filteredThreads.map(
-                (thread) => _MessageThreadTile(
-                  thread: thread,
-                  onTap: () => Navigator.of(context).push(
-                    MaterialPageRoute<void>(
-                      builder: (_) => _DirectChatPage(threadId: thread.id),
-                    ),
-                  ),
-                ),
-              ),
-            if (eventChats.isLoading && !eventChats.hasValue)
-              const Padding(
-                padding: EdgeInsets.only(bottom: 16),
-                child: LinearProgressIndicator(minHeight: 2),
-              ),
-            if (eventChats.hasError)
-              ListTile(
-                title: const Text('Could not load event chats'),
-                trailing: TextButton(
-                  onPressed: () => ref.invalidate(joinedEventChatsProvider),
-                  child: const Text('Retry'),
-                ),
-              ),
-            if (filteredEventChats.isNotEmpty) ...[
-              Text(
-                'Event chats',
-                style: Theme.of(context).textTheme.titleLarge,
+                ],
               ),
               const SizedBox(height: 6),
-              ...filteredEventChats.map(
-                (chat) => _EventChatThreadTile(
-                  chat: chat,
-                  onTap: () => context.push('/event/${chat.postId}/chat'),
+              if (filteredThreads.isEmpty)
+                const _EmptyMessagesCard()
+              else
+                ...filteredThreads.map(
+                  (thread) => _MessageThreadTile(
+                    thread: thread,
+                    onTap: () => Navigator.of(context).push(
+                      MaterialPageRoute<void>(
+                        builder: (_) => _DirectChatPage(threadId: thread.id),
+                      ),
+                    ),
+                  ),
                 ),
-              ),
-              const SizedBox(height: 12),
+              const _InboxPagingFooter(),
+              if (eventChats.isLoading && !eventChats.hasValue)
+                const Padding(
+                  padding: EdgeInsets.only(bottom: 16),
+                  child: LinearProgressIndicator(minHeight: 2),
+                ),
+              if (eventChats.hasError)
+                ListTile(
+                  title: const Text('Could not load event chats'),
+                  trailing: TextButton(
+                    onPressed: () => ref.invalidate(joinedEventChatsProvider),
+                    child: const Text('Retry'),
+                  ),
+                ),
+              if (filteredEventChats.isNotEmpty) ...[
+                Text(
+                  'Event chats',
+                  style: Theme.of(context).textTheme.titleLarge,
+                ),
+                const SizedBox(height: 6),
+                ...filteredEventChats.map(
+                  (chat) => _EventChatThreadTile(
+                    chat: chat,
+                    onTap: () => context.push('/event/${chat.postId}/chat'),
+                  ),
+                ),
+                const SizedBox(height: 12),
+              ],
             ],
-          ],
+          ),
         ),
       ),
     );
@@ -992,6 +1220,54 @@ class _EventChatThreadTile extends ConsumerWidget {
               initialMuted: chat.muted,
             ),
           ],
+        ),
+      ),
+    );
+  }
+}
+
+bool _loadMoreInboxOnScroll(ScrollNotification notification, WidgetRef ref) {
+  if (notification is ScrollUpdateNotification &&
+      notification.scrollDelta != 0 &&
+      notification.metrics.extentAfter < 400) {
+    final pages = ref.read(directMessageThreadsProvider.notifier);
+    if (pages.inboxPageError == null) {
+      unawaited(pages.loadMoreThreads().catchError((Object _) {}));
+    }
+  }
+  return false;
+}
+
+class _InboxPagingFooter extends ConsumerWidget {
+  const _InboxPagingFooter();
+
+  @override
+  Widget build(BuildContext context, WidgetRef ref) {
+    ref.watch(dmPageRevisionProvider);
+    final pages = ref.read(directMessageThreadsProvider.notifier);
+    if (pages.loadingMoreThreads) {
+      return const Padding(
+        padding: EdgeInsets.all(12),
+        child: Center(
+          child: SizedBox(
+            width: 18,
+            height: 18,
+            child: CircularProgressIndicator(strokeWidth: 2),
+          ),
+        ),
+      );
+    }
+    if (!pages.hasMoreThreads && pages.inboxPageError == null) {
+      return const SizedBox.shrink();
+    }
+    return Center(
+      child: TextButton(
+        key: const ValueKey('dm-load-more-threads'),
+        onPressed: () => pages.loadMoreThreads().catchError((Object _) {}),
+        child: Text(
+          pages.inboxPageError == null
+              ? 'Load more messages'
+              : 'Retry more messages',
         ),
       ),
     );
@@ -1544,6 +1820,7 @@ class _DirectChatPage extends ConsumerStatefulWidget {
 class _DirectChatPageState extends ConsumerState<_DirectChatPage>
     with WidgetsBindingObserver {
   final TextEditingController _messageController = TextEditingController();
+  final ScrollController _historyScrollController = ScrollController();
   Timer? _poll;
   bool _foreground = true;
   bool _loading = true;
@@ -1611,16 +1888,31 @@ class _DirectChatPageState extends ConsumerState<_DirectChatPage>
     }
   }
 
+  Future<void> _loadOlderConversation() async {
+    if (!_isVisible || _loadingRequest) return;
+    try {
+      // The reversed list appends older messages at its far end. Keeping its
+      // existing pixel offset preserves the visible row, not maxExtent-delta.
+      await ref
+          .read(directMessageThreadsProvider.notifier)
+          .loadOlderMessages(widget.threadId);
+    } catch (_) {
+      // The paging footer offers a retry; never replace the visible history.
+    }
+  }
+
   @override
   void dispose() {
     _poll?.cancel();
     WidgetsBinding.instance.removeObserver(this);
     _messageController.dispose();
+    _historyScrollController.dispose();
     super.dispose();
   }
 
   @override
   Widget build(BuildContext context) {
+    ref.watch(dmPageRevisionProvider);
     if (ref.watch(directMessageThreadsProvider.notifier).ownerId !=
         _chatOwnerId) {
       return Scaffold(
@@ -1658,6 +1950,12 @@ class _DirectChatPageState extends ConsumerState<_DirectChatPage>
         ): index,
     };
     final isRequest = !thread.requestAccepted;
+    final pages = ref.read(directMessageThreadsProvider.notifier);
+    final olderError = pages.olderMessagesError(thread.id);
+    final showOlder =
+        pages.hasOlderMessages(thread.id) ||
+        pages.loadingOlderMessages(thread.id) ||
+        olderError != null;
     final profile = _profileFromThread(thread);
     final isBlocked = _isBlockedThread(
       thread,
@@ -1715,26 +2013,62 @@ class _DirectChatPageState extends ConsumerState<_DirectChatPage>
           Expanded(
             child: _loading && thread.messages.isEmpty
                 ? const Center(child: CircularProgressIndicator())
-                : ListView.builder(
-                    key: ValueKey(('dm-history', _chatOwnerId, thread.id)),
-                    reverse: true,
-                    padding: const EdgeInsets.fromLTRB(16, 8, 16, 16),
-                    itemCount: thread.messages.length,
-                    findChildIndexCallback: (key) => messageIndexes[key],
-                    itemBuilder: (context, index) {
-                      final message =
-                          thread.messages[thread.messages.length - 1 - index];
-                      return _MessageBubble(
-                        key: _directMessageRowKey(
-                          _chatOwnerId!,
-                          thread.id,
-                          message,
-                        ),
-                        message: message,
-                        ownerId: _chatOwnerId,
-                        threadId: thread.id,
-                      );
+                : NotificationListener<ScrollNotification>(
+                    onNotification: (notification) {
+                      if (notification is ScrollUpdateNotification &&
+                          notification.scrollDelta != 0 &&
+                          notification.metrics.extentAfter < 240 &&
+                          olderError == null) {
+                        unawaited(_loadOlderConversation());
+                      }
+                      return false;
                     },
+                    child: ListView.builder(
+                      key: ValueKey(('dm-history', _chatOwnerId, thread.id)),
+                      controller: _historyScrollController,
+                      reverse: true,
+                      padding: const EdgeInsets.fromLTRB(16, 8, 16, 16),
+                      itemCount: thread.messages.length + (showOlder ? 1 : 0),
+                      findChildIndexCallback: (key) => messageIndexes[key],
+                      itemBuilder: (context, index) {
+                        if (index == thread.messages.length) {
+                          return Center(
+                            child: pages.loadingOlderMessages(thread.id)
+                                ? const Padding(
+                                    padding: EdgeInsets.all(12),
+                                    child: SizedBox(
+                                      width: 18,
+                                      height: 18,
+                                      child: CircularProgressIndicator(
+                                        strokeWidth: 2,
+                                      ),
+                                    ),
+                                  )
+                                : TextButton(
+                                    key: const ValueKey('dm-load-older'),
+                                    onPressed: _loadOlderConversation,
+                                    child: Text(
+                                      olderError == null
+                                          ? 'Load older messages'
+                                          : 'Retry older messages',
+                                    ),
+                                  ),
+                          );
+                        }
+                        final message =
+                            thread.messages[thread.messages.length - 1 - index];
+                        return _MessageBubble(
+                          key: _directMessageRowKey(
+                            _chatOwnerId!,
+                            thread.id,
+                            message,
+                          ),
+                          message: message,
+                          ownerId: _chatOwnerId,
+                          threadId: thread.id,
+                        );
+                      },
+                    ),
                   ),
           ),
           if (_loadError != null)
@@ -2015,7 +2349,7 @@ Future<void> _confirmAndBlockDirectProfile(
     ),
   );
   if (confirmed != true || !context.mounted) return;
-  await blockSocialUser(ref, profile.userId);
+  if (!await blockSocialUser(ref, profile.userId)) return;
   // Blocking is enforced by the server and must not invent a local delivery state.
   await ref
       .read(directMessageThreadsProvider.notifier)
@@ -2502,9 +2836,14 @@ class _MiniFollowButton extends ConsumerWidget {
     final isFollowing =
         followedUserIds.contains(userId) &&
         !hiddenFollowingUserIds.contains(userId);
+    final pending = ref
+        .watch(socialActionPendingUserIdsProvider)
+        .contains(userId);
     final scheme = Theme.of(context).colorScheme;
     return OutlinedButton(
-      onPressed: () => _setMiniFollowed(ref, userId, !isFollowing),
+      onPressed: pending
+          ? null
+          : () => setSocialUserFollowing(ref, userId, !isFollowing),
       style: OutlinedButton.styleFrom(
         minimumSize: const Size(62, 30),
         padding: const EdgeInsets.symmetric(horizontal: 10),
@@ -2513,48 +2852,6 @@ class _MiniFollowButton extends ConsumerWidget {
       ),
       child: Text(isFollowing ? 'Following' : 'Follow'),
     );
-  }
-}
-
-void _setMiniFollowed(WidgetRef ref, String userId, bool followed) {
-  final nextFollowed = {...ref.read(followedUserIdsProvider)};
-  if (followed) {
-    nextFollowed.add(userId);
-    ref.read(hiddenFollowingUserIdsProvider.notifier).state = {
-      ...ref.read(hiddenFollowingUserIdsProvider),
-    }..remove(userId);
-  } else {
-    nextFollowed.remove(userId);
-  }
-  ref.read(followedUserIdsProvider.notifier).state = nextFollowed;
-  unawaited(
-    ref
-        .read(demoPersistenceProvider)
-        .saveSocialRelationships(
-          followedUserIds: ref.read(followedUserIdsProvider),
-          hiddenFollowingUserIds: ref.read(hiddenFollowingUserIdsProvider),
-          hiddenFollowerUserIds: ref.read(hiddenFollowerUserIdsProvider),
-          blockedUserIds: ref.read(blockedUserIdsProvider),
-        ),
-  );
-  unawaited(_syncMiniFollowToBackend(ref, userId, followed));
-}
-
-Future<void> _syncMiniFollowToBackend(
-  WidgetRef ref,
-  String userId,
-  bool following,
-) async {
-  try {
-    final relationships = await ref
-        .read(surfRepositoryProvider)
-        .setUserFollow(userId: userId, following: following);
-    ref.read(followedUserIdsProvider.notifier).state =
-        relationships.followedUserIds;
-    ref.read(followerUserIdsProvider.notifier).state =
-        relationships.followerUserIds;
-  } catch (_) {
-    // Keep the optimistic local state if the network is briefly unavailable.
   }
 }
 
@@ -2848,37 +3145,42 @@ class _MessageRequestsPage extends ConsumerWidget {
       body: FeedRefreshIndicator(
         onRefresh: () =>
             ref.read(directMessageThreadsProvider.notifier).refresh(),
-        child: ListView(
-          physics: const AlwaysScrollableScrollPhysics(),
-          padding: const EdgeInsets.fromLTRB(20, 8, 20, 24),
-          children: [
-            Text(
-              'Messages from people you don’t follow yet.',
-              style: Theme.of(context).textTheme.bodyMedium,
-            ),
-            const SizedBox(height: 16),
-            if (requests.isEmpty)
-              const Card(
-                child: Padding(
-                  padding: EdgeInsets.all(18),
-                  child: Text('No message requests right now.'),
-                ),
-              )
-            else
-              ...requests.map(
-                (thread) => _MessageThreadTile(
-                  thread: thread,
-                  onTap: () => Navigator.of(context).push(
-                    MaterialPageRoute<void>(
-                      builder: (_) => _DirectChatPage(
-                        threadId: thread.id,
-                        showRequestActions: true,
+        child: NotificationListener<ScrollNotification>(
+          onNotification: (notification) =>
+              _loadMoreInboxOnScroll(notification, ref),
+          child: ListView(
+            physics: const AlwaysScrollableScrollPhysics(),
+            padding: const EdgeInsets.fromLTRB(20, 8, 20, 24),
+            children: [
+              Text(
+                'Messages from people you don’t follow yet.',
+                style: Theme.of(context).textTheme.bodyMedium,
+              ),
+              const SizedBox(height: 16),
+              if (requests.isEmpty)
+                const Card(
+                  child: Padding(
+                    padding: EdgeInsets.all(18),
+                    child: Text('No message requests right now.'),
+                  ),
+                )
+              else
+                ...requests.map(
+                  (thread) => _MessageThreadTile(
+                    thread: thread,
+                    onTap: () => Navigator.of(context).push(
+                      MaterialPageRoute<void>(
+                        builder: (_) => _DirectChatPage(
+                          threadId: thread.id,
+                          showRequestActions: true,
+                        ),
                       ),
                     ),
                   ),
                 ),
-              ),
-          ],
+              const _InboxPagingFooter(),
+            ],
+          ),
         ),
       ),
     );
@@ -2929,6 +3231,7 @@ bool _sameDirectThread(DirectMessageThread a, DirectMessageThread b) {
 bool _sameDirectMessage(DirectChatMessage a, DirectChatMessage b) =>
     identical(a, b) ||
     (a.id == b.id &&
+        a.sequence == b.sequence &&
         a.senderUserId == b.senderUserId &&
         a.createdAt == b.createdAt &&
         a.text == b.text &&
@@ -2949,6 +3252,51 @@ bool _sameDirectMessage(DirectChatMessage a, DirectChatMessage b) =>
         a.sharedPostSpotName == b.sharedPostSpotName &&
         a.sharedPostType == b.sharedPostType &&
         a.sharedPostMediaUrl == b.sharedPostMediaUrl);
+
+List<DirectChatMessage> _mergeDirectMessages(
+  List<DirectChatMessage> previous,
+  List<DirectChatMessage> incoming, {
+  bool older = false,
+}) {
+  final previousById = {
+    for (final message in previous)
+      if (message.id != null) message.id!: message,
+  };
+  final incomingById = {
+    for (final message in incoming)
+      if (message.id != null) message.id!: message,
+  };
+  final ordered = <String, DirectChatMessage>{};
+  final rows = older ? [...incoming, ...previous] : [...previous, ...incoming];
+  for (final message in rows) {
+    final id =
+        message.id ??
+        '${message.senderUserId}:${message.createdAt}:${message.text}';
+    final existing = previousById[message.id];
+    // The response owns updates, but unchanged message objects and attachment
+    // keys survive both polling and pagination (no private image re-download).
+    final incomingVersion = incomingById[message.id];
+    final candidate = incomingVersion ?? message;
+    ordered[id] = existing != null && _sameDirectMessage(existing, candidate)
+        ? existing
+        : candidate;
+  }
+  final indexes = <String, int>{};
+  for (final key in ordered.keys) {
+    indexes[key] = indexes.length;
+  }
+  final result = ordered.values.toList();
+  result.sort((a, b) {
+    if (a.sequence != null && b.sequence != null) {
+      return a.sequence!.compareTo(b.sequence!);
+    }
+    final time = (DateTime.tryParse(a.createdAt ?? '') ?? DateTime(1970))
+        .compareTo(DateTime.tryParse(b.createdAt ?? '') ?? DateTime(1970));
+    if (time != 0) return time;
+    return (indexes[a.id] ?? 0).compareTo(indexes[b.id] ?? 0);
+  });
+  return result;
+}
 
 class DirectMessageThread {
   const DirectMessageThread({
@@ -3102,6 +3450,7 @@ class DirectChatMessage {
     this.id,
     this.senderUserId,
     this.createdAt,
+    this.sequence,
     this.attachment,
   });
 
@@ -3124,6 +3473,7 @@ class DirectChatMessage {
   final String? id;
   final String? senderUserId;
   final String? createdAt;
+  final int? sequence;
   final ChatMediaAttachment? attachment;
 
   factory DirectChatMessage.fromServer(
@@ -3143,6 +3493,7 @@ class DirectChatMessage {
       id: id,
       senderUserId: sender,
       createdAt: json['created_at'] as String?,
+      sequence: (json['sequence'] as num?)?.toInt(),
       text: json['text'] as String? ?? '',
       time: _messageTime(json['created_at'] as String?),
       isMe: sender == ownerId,
@@ -3193,6 +3544,7 @@ class DirectChatMessage {
       id: json['id'] as String?,
       senderUserId: json['sender_user_id'] as String?,
       createdAt: json['created_at'] as String?,
+      sequence: (json['sequence'] as num?)?.toInt(),
       attachment: json['attachment'] is Map
           ? ChatMediaAttachment.fromJson(
               Map<String, dynamic>.from(json['attachment'] as Map),
@@ -3209,6 +3561,7 @@ class DirectChatMessage {
       'id': id,
       'sender_user_id': senderUserId,
       'created_at': createdAt,
+      if (sequence != null) 'sequence': sequence,
       if (attachment != null) 'attachment': attachment!.toJson(),
       if (mediaPath != null) 'media_path': mediaPath,
       if (mediaType != null) 'media_type': mediaType,

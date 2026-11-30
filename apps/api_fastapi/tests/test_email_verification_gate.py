@@ -359,7 +359,10 @@ def test_verified_private_successes_are_never_shared_cacheable(gate, path):
 def test_private_cache_override_removes_validators_and_proxy_cache_directives(gate, monkeypatch):
     from fastapi.responses import JSONResponse
     store.auth_accounts[gate.user.email]["user"]["email_verified"] = True
-    route = next(route for route in app.routes if getattr(route, "path", None) == "/api/v1/spots")
+    from fastapi import routing
+    route_contexts = getattr(routing, "iter_route_contexts", lambda routes: routes)
+    context = next(route for route in route_contexts(app.routes) if getattr(route, "path", None) == "/api/v1/spots")
+    route = getattr(context, "original_route", context)
 
     async def cacheable_endpoint(scope, receive, send):
         await JSONResponse({"private": "verified content"}, headers={

@@ -3,7 +3,8 @@ from __future__ import annotations
 from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
 import os
-from typing import Any
+import secrets
+from typing import Any, Callable
 
 from app.core.models import User
 
@@ -21,6 +22,11 @@ class PostgresAuthRepository:
     _SESSION_MAX_AGE = timedelta(days=180)
     _EMAIL_VERIFICATION_MAX_AGE = timedelta(hours=24)
     _PASSWORD_RESET_MAX_AGE = timedelta(minutes=30)
+    PROFILE_FIELDS = frozenset({
+        "display_name", "handle", "bio", "surf_skill", "avatar_url", "cover_url",
+        "home_region", "locale", "favorite_spot_ids", "free_live_spot_id",
+        "free_live_spot_changed_at",
+    })
 
     def __init__(self, database_url: str) -> None:
         self.database_url = database_url
@@ -256,29 +262,139 @@ class PostgresAuthRepository:
         email: str,
         password_hash: str,
         user_payload: dict[str, Any],
-    ) -> None:
+    ) -> bool:
         normalized_email = _normalize_email(email)
         with self._connect() as connection:
-            connection.execute(
+            inserted = connection.execute(
                 """
                 INSERT INTO auth_accounts (email, password_hash, user_payload)
                 VALUES (%s, %s, %s)
                 ON CONFLICT (email) DO NOTHING
+                RETURNING email
                 """,
                 (normalized_email, password_hash, self._jsonb(user_payload)),
-            )
+            ).fetchone()
+        return inserted is not None
 
-    def save_account_user(self, email: str, user_payload: dict[str, Any]) -> None:
-        normalized_email = _normalize_email(email)
+    def discard_unverified_signup(self, email: str, user_id: str) -> bool:
+        """Roll back only this newly claimed identity, never another signup."""
         with self._connect() as connection:
-            connection.execute(
+            row = connection.execute(
+                """DELETE FROM auth_accounts WHERE email=%s
+                   AND user_payload->>'id'=%s
+                   AND NOT coalesce((user_payload->>'email_verified')::boolean,FALSE)
+                   RETURNING email""",
+                (_normalize_email(email), user_id),
+            ).fetchone()
+        return row is not None
+
+    def save_account_user(
+        self, email: str, user_payload: dict[str, Any], *, fields: set[str] | frozenset[str] | None = None,
+    ) -> User | None:
+        """Patch only the ordinary fields owned by the operation.
+
+        Authentication, verification, bans and billing fields never come from a
+        request-start User snapshot. A recreated email has a different immutable
+        user ID and cannot be overwritten by an old in-flight request either.
+        """
+        normalized_email = _normalize_email(email)
+        selected = self.PROFILE_FIELDS if fields is None else frozenset(fields)
+        if not selected <= self.PROFILE_FIELDS:
+            raise ValueError("Protected account fields require their owning operation.")
+        changes = {field: user_payload[field] for field in selected if field in user_payload}
+        with self._connect() as connection:
+            row = connection.execute(
                 """
                 UPDATE auth_accounts
-                SET user_payload = %s, updated_at = NOW()
-                WHERE email = %s
+                SET user_payload = user_payload || %s, updated_at = NOW()
+                WHERE email = %s AND user_payload->>'id' = %s
+                RETURNING user_payload
                 """,
-                (self._jsonb(user_payload), normalized_email),
+                (self._jsonb(changes), normalized_email, user_payload["id"]),
+            ).fetchone()
+        return User.model_validate(dict(row["user_payload"])) if row else None
+
+    def mutate_current_user(self, user_id: str, mutation: Callable[[User], None]) -> User | None:
+        """Own a fresh row for one server-defined operation, not a stale model."""
+        with self._connect() as connection, connection.transaction():
+            row = connection.execute(
+                "SELECT email,user_payload FROM auth_accounts WHERE user_payload->>'id'=%s FOR UPDATE",
+                (user_id,),
+            ).fetchone()
+            if row is None:
+                return None
+            user = User.model_validate(dict(row["user_payload"]))
+            mutation(user)
+            connection.execute(
+                "UPDATE auth_accounts SET user_payload=%s,updated_at=NOW() WHERE email=%s AND user_payload->>'id'=%s",
+                (self._jsonb(user.model_dump(mode="json")), row["email"], user_id),
             )
+            return user
+
+    def refresh_access_fields(self, user_id: str, *, email_override: bool) -> User | None:
+        def refresh(user: User) -> None:
+            paid = user.subscription_active
+            if paid is None:
+                paid = user.premium
+            elif user.subscription_expires_at is not None and user.subscription_expires_at <= datetime.now(timezone.utc):
+                paid = False
+            user.premium = bool(paid or user.admin_premium or email_override)
+            user.ads_enabled = not user.premium
+        return self.mutate_current_user(user_id, refresh)
+
+    def update_admin_access(
+        self, user_id: str, *, premium: bool | None, banned: bool | None, email_override: bool,
+    ) -> User | None:
+        with self._connect() as connection, connection.transaction():
+            row = connection.execute(
+                "SELECT email,user_payload FROM auth_accounts WHERE user_payload->>'id'=%s FOR UPDATE",
+                (user_id,),
+            ).fetchone()
+            if row is None:
+                return None
+            user = User.model_validate(dict(row["user_payload"]))
+            if premium is not None:
+                user.admin_premium = premium
+            if banned is not None:
+                user.banned = banned
+            paid = user.subscription_active is True and (
+                user.subscription_expires_at is None or user.subscription_expires_at > datetime.now(timezone.utc)
+            )
+            user.premium = bool(user.admin_premium or paid or email_override)
+            user.ads_enabled = not user.premium
+            connection.execute(
+                "UPDATE auth_accounts SET user_payload=%s,updated_at=NOW() WHERE email=%s AND user_payload->>'id'=%s",
+                (self._jsonb(user.model_dump(mode="json")), row["email"], user_id),
+            )
+            if banned:
+                connection.execute("DELETE FROM auth_session_tokens WHERE email=%s", (row["email"],))
+            return user
+
+    def reset_password_and_replace_sessions(
+        self, email: str, code: str, password_hash: str, token_hash: str,
+    ) -> User:
+        normalized_email = _normalize_email(email)
+        cutoff = datetime.now(timezone.utc) - self._PASSWORD_RESET_MAX_AGE
+        with self._connect() as connection, connection.transaction():
+            row = connection.execute(
+                "SELECT user_payload FROM auth_accounts WHERE email=%s FOR UPDATE", (normalized_email,),
+            ).fetchone()
+            if row is None:
+                raise ValueError("Invalid or expired password reset code.")
+            proof = connection.execute(
+                "SELECT code FROM auth_password_reset_codes WHERE email=%s AND created_at >= %s FOR UPDATE",
+                (normalized_email, cutoff),
+            ).fetchone()
+            if proof is None or not secrets.compare_digest(str(proof["code"]).encode(), code.strip().encode()):
+                raise ValueError("Invalid or expired password reset code.")
+            user = User.model_validate(dict(row["user_payload"]))
+            if user.banned:
+                raise ValueError("This account has been suspended.")
+            connection.execute("UPDATE auth_accounts SET password_hash=%s,updated_at=NOW() WHERE email=%s", (password_hash, normalized_email))
+            connection.execute("DELETE FROM auth_password_reset_codes WHERE email=%s", (normalized_email,))
+            connection.execute("DELETE FROM auth_session_tokens WHERE email=%s", (normalized_email,))
+            connection.execute("INSERT INTO auth_session_tokens(token_hash,email) VALUES(%s,%s)", (token_hash, normalized_email))
+            return user
 
     def update_password(self, email: str, password_hash: str) -> None:
         normalized_email = _normalize_email(email)
@@ -337,19 +453,40 @@ class PostgresAuthRepository:
             users.append((str(row["email"]), user))
         return users
 
-    def create_session_hash(self, token_hash: str, email: str) -> None:
+    def create_session_hash(
+        self, token_hash: str, email: str, *, expected_user_id: str | None = None,
+        expected_password_hash: str | None = None,
+    ) -> bool:
         normalized_email = _normalize_email(email)
         cutoff = datetime.now(timezone.utc) - self._SESSION_MAX_AGE
-        with self._connect() as connection:
-            connection.execute(
+        with self._connect() as connection, connection.transaction():
+            # Serialize issuance with reset/ban. Checking only at password
+            # verification time would let a delayed old-password login create
+            # a new session after reset has revoked the previous sessions.
+            current = connection.execute(
+                "SELECT password_hash,user_payload FROM auth_accounts WHERE email=%s FOR UPDATE",
+                (normalized_email,),
+            ).fetchone()
+            if current is None:
+                return False
+            if expected_password_hash is not None and not secrets.compare_digest(
+                str(current["password_hash"]), expected_password_hash,
+            ):
+                return False
+            inserted = connection.execute(
                 """
                 INSERT INTO auth_session_tokens (token_hash, email)
-                VALUES (%s, %s)
+                SELECT %s, email FROM auth_accounts
+                WHERE email=%s AND NOT coalesce((user_payload->>'banned')::boolean,FALSE)
+                  AND (%s::text IS NULL OR user_payload->>'id'=%s)
                 ON CONFLICT (token_hash) DO UPDATE
                 SET email = EXCLUDED.email, created_at = NOW()
+                RETURNING token_hash
                 """,
-                (token_hash, normalized_email),
-            )
+                (token_hash, normalized_email, expected_user_id, expected_user_id),
+            ).fetchone()
+            if inserted is None:
+                return False
             connection.execute(
                 "DELETE FROM auth_session_tokens WHERE created_at < %s",
                 (cutoff,),
@@ -366,6 +503,7 @@ class PostgresAuthRepository:
                 """,
                 (normalized_email,),
             )
+        return True
 
     def get_session_email(self, token_hash: str) -> str | None:
         cutoff = datetime.now(timezone.utc) - self._SESSION_MAX_AGE
@@ -571,14 +709,8 @@ class PostgresAuthRepository:
             )
 
     def _connect(self):
-        import psycopg
-        from psycopg.rows import dict_row
-
-        return psycopg.connect(
-            self.database_url,
-            autocommit=True,
-            row_factory=dict_row,
-        )
+        from app.core.database import database_connection
+        return database_connection(self.database_url, autocommit=True)
 
     def _jsonb(self, value: dict[str, Any]):
         from psycopg.types.json import Jsonb
@@ -612,6 +744,9 @@ class PostgresAuthRepository:
                 ON auth_accounts (lower(user_payload->>'handle'))
                 WHERE coalesce(user_payload->>'handle', '') <> ''
                 """
+            )
+            connection.execute(
+                "CREATE INDEX IF NOT EXISTS auth_accounts_user_id_idx ON auth_accounts ((user_payload->>'id'))"
             )
             connection.execute("ALTER TABLE auth_accounts ADD COLUMN IF NOT EXISTS google_subject TEXT")
             connection.execute("CREATE UNIQUE INDEX IF NOT EXISTS auth_accounts_google_subject_unique ON auth_accounts (google_subject) WHERE google_subject IS NOT NULL")

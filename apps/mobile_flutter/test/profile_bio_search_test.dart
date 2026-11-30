@@ -5,6 +5,7 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:go_router/go_router.dart';
 import 'package:mobile_flutter/core/network/api_models.dart';
 import 'package:mobile_flutter/core/network/surf_repository.dart';
+import 'package:mobile_flutter/core/network/social_feed_page.dart';
 import 'package:mobile_flutter/features/home/home_page.dart';
 import 'package:mobile_flutter/features/settings/settings_page.dart';
 import 'package:mobile_flutter/features/social/direct_message_api.dart';
@@ -77,7 +78,11 @@ class _Repository extends SurfRepository {
     ),
   ];
   @override
-  Future<List<SocialPostModel>> fetchSocialPosts() async => [];
+  Future<SocialFeedPage> fetchProfileFeedPage(
+    String userId, {
+    String? cursor,
+    int limit = 25,
+  }) async => const SocialFeedPage(items: [], totalCount: 0);
   @override
   Future<List<SocialProfileModel>> fetchSocialProfiles() async => profiles;
 }
@@ -91,12 +96,16 @@ ProviderContainer _container({
     Dio(BaseOptions(baseUrl: 'https://bio.fixture.invalid'))
       ..httpClientAdapter = FakeTransport((request) async {
         if (request.path == '/users/me') return body({'id': me.id});
-        if (request.path == '/messages/threads') {
+        if (request.path == '/messages/threads/page') {
           return body({
+            'user_id': me.id,
             'threads': [_thread()],
+            'next_cursor': null,
           });
         }
-        if (request.path == '/messages/threads/thread') return body(_thread());
+        if (request.path == '/messages/threads/thread/messages/page') {
+          return body({..._thread(), 'user_id': me.id, 'next_cursor': null});
+        }
         return body({'detail': 'No external requests in this fixture'}, 404);
       }),
     MemorySessions(),

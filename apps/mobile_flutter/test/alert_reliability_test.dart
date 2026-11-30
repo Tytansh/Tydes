@@ -43,6 +43,8 @@ ResponseBody response(Object data, [int status = 200]) =>
     );
 
 class MemoryAlertPersistence extends DemoPersistence {
+  @override
+  Future<String?> loadAccessToken() async => 'alert-fixture-session';
   int alertWrites = 0;
   int alertReads = 0;
   @override

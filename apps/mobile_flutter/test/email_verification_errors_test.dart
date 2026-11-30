@@ -112,7 +112,12 @@ void main() {
       expect(DemoSeed.me.favoriteSpotIds, ['saved-before']);
       expect(sessions.writes, 0);
       final container = ProviderContainer(
-        overrides: [surfRepositoryProvider.overrideWithValue(repo)],
+        overrides: [
+          surfRepositoryProvider.overrideWithValue(repo),
+          confirmedFavoriteSpotIdsProvider.overrideWith(
+            (ref) => {'saved-before'},
+          ),
+        ],
       );
       addTearDown(container.dispose);
       await expectLater(

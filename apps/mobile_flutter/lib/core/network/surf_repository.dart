@@ -25,6 +25,27 @@ final emailVerificationRequiredTokenProvider = StateProvider<String?>(
 );
 final accountVerificationRefreshKeyProvider = StateProvider<int>((ref) => 0);
 
+/// Changes only at an authentication boundary, not during ordinary refreshes.
+/// Deferred features can discard private state without importing one another.
+final accountSessionRevisionProvider = StateProvider<int>((ref) => 0);
+final confirmedFavoriteSpotIdsProvider = StateProvider<Set<String>>((ref) {
+  ref.watch(accountSessionRevisionProvider);
+  return {};
+});
+
+class AccountSessionChangedException implements Exception {
+  const AccountSessionChangedException();
+
+  @override
+  String toString() => 'Your account changed. Please try again.';
+}
+
+class _AccountRequestSnapshot {
+  const _AccountRequestSnapshot(this.token, this.revision);
+  final String? token;
+  final int revision;
+}
+
 final dioProvider = Provider<Dio>((ref) {
   final persistence = ref.watch(demoPersistenceProvider);
   final dio = Dio(
@@ -89,6 +110,16 @@ final surfRepositoryProvider = Provider<SurfRepository>((ref) {
     ref.watch(demoPersistenceProvider),
     isVerificationRequired: (token) =>
         ref.read(emailVerificationRequiredTokenProvider) == token,
+    sessionRevision: () => ref.read(accountSessionRevisionProvider),
+    onAccountChanged: () {
+      ref.read(accountSessionRevisionProvider.notifier).state++;
+    },
+    onProfileConfirmed: (profile) {
+      final ids = profile.favoriteSpotIds.toSet();
+      if (!setEquals(ref.read(confirmedFavoriteSpotIdsProvider), ids)) {
+        ref.read(confirmedFavoriteSpotIdsProvider.notifier).state = ids;
+      }
+    },
   );
 });
 
@@ -132,17 +163,123 @@ class SurfRepository {
     this._dio,
     this._demoPersistence, {
     bool Function(String token)? isVerificationRequired,
-  }) : _isVerificationRequired = isVerificationRequired;
+    int Function()? sessionRevision,
+    void Function(UserProfile profile)? onProfileConfirmed,
+    void Function()? onAccountChanged,
+  }) : _isVerificationRequired = isVerificationRequired,
+       _sessionRevision = sessionRevision ?? (() => 0),
+       _onProfileConfirmed = onProfileConfirmed,
+       _onAccountChanged = onAccountChanged {
+    // Never let an old account's response update a retained screen after a
+    // sign-out/sign-in. This also covers consumers using the shared Dio.
+    _dio.interceptors.add(
+      InterceptorsWrapper(
+        onRequest: (options, handler) async {
+          if (!_isAccountRequest(options.path)) {
+            handler.next(options);
+            return;
+          }
+          try {
+            final snapshot = await _captureAccountRequest(
+              allowAccountChange: options.path == '/users/me',
+            );
+            final authorization = _responseAuthorization(options);
+            if (authorization != null &&
+                authorization != 'Bearer ${snapshot.token}') {
+              throw const AccountSessionChangedException();
+            }
+            options.extra[_accountSnapshotKey] = snapshot;
+            if (snapshot.token != null) {
+              options.headers['Authorization'] = 'Bearer ${snapshot.token}';
+            }
+            handler.next(options);
+          } catch (error) {
+            handler.reject(
+              DioException(
+                requestOptions: options,
+                type: DioExceptionType.cancel,
+                error: error,
+              ),
+            );
+          }
+        },
+        onResponse: (response, handler) async {
+          final snapshot = response.requestOptions.extra[_accountSnapshotKey];
+          try {
+            if (snapshot is _AccountRequestSnapshot) {
+              await _ensureAccountRequestCurrent(snapshot);
+            }
+            handler.next(response);
+          } catch (error) {
+            handler.reject(
+              DioException(
+                requestOptions: response.requestOptions,
+                type: DioExceptionType.cancel,
+                error: error,
+              ),
+            );
+          }
+        },
+      ),
+    );
+  }
 
   final Dio _dio;
   final DemoPersistence _demoPersistence;
   final bool Function(String token)? _isVerificationRequired;
+  final int Function() _sessionRevision;
+  final void Function(UserProfile profile)? _onProfileConfirmed;
+  final void Function()? _onAccountChanged;
+  static const _accountSnapshotKey = 'tydes.accountRequest';
   String? _confirmedMeToken;
   UserProfile? _confirmedMe;
   late final _socialMediaGeometry = SocialMediaGeometryResolver(
     _dio,
     loadSessionToken: _demoPersistence.loadAccessToken,
   );
+
+  bool _isAccountRequest(String path) =>
+      !path.startsWith('/public/') &&
+      (!path.startsWith('/auth/') ||
+          path == '/auth/logout' ||
+          path == '/auth/account' ||
+          path == '/auth/verify-email');
+
+  Future<_AccountRequestSnapshot> _captureAccountRequest({
+    bool allowAccountChange = false,
+  }) async {
+    final revision = _sessionRevision();
+    final token = await _demoPersistence.loadAccessToken();
+    if (revision != _sessionRevision()) {
+      throw const AccountSessionChangedException();
+    }
+    // Another browser tab can replace localStorage without rebuilding this
+    // tab's widgets. Never execute their old account's actions as the new user.
+    // /users/me is the one permitted transition: it confirms that new owner.
+    if (!allowAccountChange &&
+        _confirmedMeToken != null &&
+        token != _confirmedMeToken) {
+      throw const AccountSessionChangedException();
+    }
+    return _AccountRequestSnapshot(token, revision);
+  }
+
+  Future<void> _ensureAccountRequestCurrent(
+    _AccountRequestSnapshot snapshot,
+  ) async {
+    if (snapshot.revision != _sessionRevision() ||
+        await _demoPersistence.loadAccessToken() != snapshot.token ||
+        snapshot.revision != _sessionRevision()) {
+      throw const AccountSessionChangedException();
+    }
+  }
+
+  void clearAccountScopedState() {
+    _confirmedMeToken = null;
+    _confirmedMe = null;
+    _socialMediaGeometry.clear();
+    DemoSeed.posts.clear();
+  }
 
   String? _responseAuthorization(RequestOptions request) {
     for (final header in request.headers.entries) {
@@ -275,10 +412,13 @@ class SurfRepository {
       if (token == null || token.isEmpty) {
         throw StateError('Sign-in did not complete.');
       }
-      await _demoPersistence.saveAccessToken(token);
       final profile = UserProfile.fromJson(
         data['user'] as Map<String, dynamic>,
       );
+      if (profile.id.isEmpty || profile.email.isEmpty) {
+        throw StateError('Your account response was incomplete.');
+      }
+      await _demoPersistence.saveAccessToken(token);
       DemoSeed.me = profile;
       return profile;
     } on DioException catch (error) {
@@ -343,6 +483,9 @@ class SurfRepository {
         data: {'email': email, 'code': code},
       );
       final profile = UserProfile.fromJson(response.data!);
+      if (profile.id.isEmpty || profile.email.isEmpty) {
+        throw StateError('Your email verification could not be confirmed.');
+      }
       DemoSeed.me = profile;
       return profile;
     } on DioException catch (error) {
@@ -408,16 +551,23 @@ class SurfRepository {
   Future<UserProfile> logout() async {
     _socialMediaGeometry.clear();
     final token = await _demoPersistence.loadAccessToken();
-    if (token == null) return DemoSeed.me;
+    if (token == null) {
+      clearAccountScopedState();
+      return DemoSeed.me;
+    }
     try {
       final response = await _dio.post<Map<String, dynamic>>(
         '/auth/logout',
         options: Options(headers: {'Authorization': 'Bearer $token'}),
       );
-      await _demoPersistence.clearAccessTokenIfMatches(token);
+      if (await _demoPersistence.clearAccessTokenIfMatches(token)) {
+        clearAccountScopedState();
+      }
       return UserProfile.fromJson(response.data!);
     } catch (_) {
-      await _demoPersistence.clearAccessTokenIfMatches(token);
+      if (await _demoPersistence.clearAccessTokenIfMatches(token)) {
+        clearAccountScopedState();
+      }
       return DemoSeed.me;
     }
   }
@@ -433,8 +583,9 @@ class SurfRepository {
         options: Options(headers: {'Authorization': 'Bearer $token'}),
       );
       final profile = UserProfile.fromJson(response.data!);
-      await _demoPersistence.clearAccessTokenIfMatches(token);
-      _socialMediaGeometry.clear();
+      if (await _demoPersistence.clearAccessTokenIfMatches(token)) {
+        clearAccountScopedState();
+      }
       return profile;
     } on DioException {
       throw StateError(
@@ -473,10 +624,17 @@ class SurfRepository {
       if (profile.id.isEmpty || profile.email.isEmpty) {
         throw StateError('Your account response was incomplete.');
       }
+      final accountChanged =
+          _confirmedMe != null && _confirmedMe!.id != profile.id;
       _confirmedMeToken = token;
       _confirmedMe = profile;
+      if (accountChanged) {
+        _socialMediaGeometry.clear();
+        DemoSeed.posts.clear();
+        _onAccountChanged?.call();
+      }
       DemoSeed.me = profile;
-      await _demoPersistence.saveFavoriteSpotIds(profile.favoriteSpotIds);
+      _onProfileConfirmed?.call(profile);
       if (await _demoPersistence.loadAccessToken() != token) return fetchMe();
       return profile;
     } on DioException catch (error) {
@@ -539,6 +697,9 @@ class SurfRepository {
         },
       );
       final profile = UserProfile.fromJson(response.data!);
+      if (profile.id.isEmpty || profile.email.isEmpty) {
+        throw StateError('Your profile update could not be confirmed.');
+      }
       DemoSeed.me = profile;
       return profile;
     } on DioException catch (error) {
@@ -550,17 +711,9 @@ class SurfRepository {
       throw StateError('Could not update profile right now.');
     } catch (error) {
       if (isEmailVerificationRequired(error)) rethrow;
-      DemoSeed.me = DemoSeed.me.copyWith(
-        displayName: displayName,
-        handle: handle,
-        bio: bio,
-        surfSkill: surfSkill,
-        homeRegion: homeRegion,
-        avatarUrl: avatarUrl,
-        coverUrl: coverUrl,
-        clearCoverUrl: coverUrl == null,
+      throw StateError(
+        'Your profile update could not be confirmed. Please try again.',
       );
-      return DemoSeed.me;
     }
   }
 
@@ -594,7 +747,7 @@ class SurfRepository {
       return DashboardModel.fromJson(response.data!);
     } catch (error) {
       if (isEmailVerificationRequired(error)) rethrow;
-      return DemoSeed.dashboard;
+      rethrow;
     }
   }
 
@@ -637,9 +790,7 @@ class SurfRepository {
           .toList();
     } catch (error) {
       if (isEmailVerificationRequired(error)) rethrow;
-      return spotId == null
-          ? DemoSeed.forecasts
-          : DemoSeed.forecasts.where((item) => item.spotId == spotId).toList();
+      rethrow;
     }
   }
 
@@ -811,7 +962,7 @@ class SurfRepository {
           .toList();
     } catch (error) {
       if (isEmailVerificationRequired(error)) rethrow;
-      return DemoSeed.trips;
+      rethrow;
     }
   }
 
@@ -915,7 +1066,7 @@ class SurfRepository {
       );
     } catch (error) {
       if (isEmailVerificationRequired(error)) rethrow;
-      // Keep the UI friendly even if the backend isn't reachable yet.
+      throw StateError('Could not join the waitlist. Please try again.');
     }
   }
 
@@ -929,36 +1080,90 @@ class SurfRepository {
           .toList();
     } catch (error) {
       if (isEmailVerificationRequired(error)) rethrow;
-      return DemoSeed.friends;
+      rethrow;
     }
   }
 
   Future<List<SocialPostModel>> fetchSocialPosts() async {
-    try {
-      final response = await _dio.get<List<dynamic>>('/social/posts');
-      final rows = response.data!
-          .map((item) => Map<String, dynamic>.from(item as Map))
-          .toList();
-      await _socialMediaGeometry.hydrate(
-        rows,
-        requestAuthorization: _responseAuthorization(response.requestOptions),
-      );
-      final posts = rows.map(SocialPostModel.fromJson).toList();
-      DemoSeed.posts
-        ..clear()
-        ..addAll(posts);
-      return posts;
-    } catch (error) {
-      if (isEmailVerificationRequired(error)) rethrow;
-      return DemoSeed.posts;
-    }
+    final snapshot = await _captureAccountRequest();
+    final response = await _dio.get<List<dynamic>>('/social/posts');
+    final rows = response.data!
+        .map((item) => Map<String, dynamic>.from(item as Map))
+        .toList();
+    await _socialMediaGeometry.hydrate(
+      rows,
+      requestAuthorization: _responseAuthorization(response.requestOptions),
+    );
+    await _ensureAccountRequestCurrent(snapshot);
+    return rows.map(SocialPostModel.fromJson).toList();
   }
 
   /// A confirmed page of feed activity; errors never fall back to demo posts.
+  Future<SocialFeedPage> fetchProfileFeedPage(
+    String userId, {
+    String? cursor,
+    int limit = 25,
+  }) async {
+    final snapshot = await _captureAccountRequest();
+    final response = await _dio.get<Map<String, dynamic>>(
+      '/social/profiles/${Uri.encodeComponent(userId)}/feed',
+      queryParameters: {'limit': limit, 'cursor': ?cursor},
+    );
+    final data = response.data!;
+    final items = (data['items'] as List)
+        .map((item) => Map<String, dynamic>.from(item as Map))
+        .toList();
+    final posts = items
+        .map((item) => Map<String, dynamic>.from(item['post'] as Map))
+        .toList();
+    await _socialMediaGeometry.hydrate(
+      posts,
+      requestAuthorization: _responseAuthorization(response.requestOptions),
+    );
+    await _ensureAccountRequestCurrent(snapshot);
+    for (var index = 0; index < items.length; index++) {
+      items[index]['post'] = posts[index];
+    }
+    return SocialFeedPage.fromJson({...data, 'items': items});
+  }
+
+  Future<SocialFeedPage> fetchTravelEventsPage({
+    required String country,
+    String? region,
+    String? area,
+    String? cursor,
+    int limit = 25,
+  }) async {
+    final response = await _dio.get<Map<String, dynamic>>(
+      '/social/events/page',
+      queryParameters: {
+        'country': country,
+        'region': ?region,
+        'area': ?area,
+        'limit': limit,
+        'cursor': ?cursor,
+      },
+    );
+    final data = response.data!;
+    return SocialFeedPage.fromJson({
+      ...data,
+      'items': [
+        for (final raw in data['items'] as List)
+          {
+            'entry_id': 'post:${(raw as Map)['id']}',
+            'kind': 'post',
+            'activity_at': raw['created_at'],
+            'post': raw,
+          },
+      ],
+    });
+  }
+
   Future<SocialFeedPage> fetchSocialFeedPage({
     String? cursor,
     int limit = 25,
   }) async {
+    final snapshot = await _captureAccountRequest();
     final response = await _dio.get<Map<String, dynamic>>(
       '/social/feed',
       queryParameters: {'limit': limit, 'cursor': ?cursor},
@@ -977,10 +1182,12 @@ class SurfRepository {
     for (var index = 0; index < items.length; index++) {
       items[index]['post'] = posts[index];
     }
+    await _ensureAccountRequestCurrent(snapshot);
     return SocialFeedPage.fromJson({...data, 'items': items});
   }
 
   Future<SocialPostModel> fetchSocialPost(String id) async {
+    final snapshot = await _captureAccountRequest();
     final response = await _dio.get<Map<String, dynamic>>(
       '/social/posts/${Uri.encodeComponent(id)}',
     );
@@ -988,6 +1195,7 @@ class SurfRepository {
     await _socialMediaGeometry.hydrate([
       post,
     ], requestAuthorization: _responseAuthorization(response.requestOptions));
+    await _ensureAccountRequestCurrent(snapshot);
     return SocialPostModel.fromJson(post);
   }
 
@@ -1029,7 +1237,6 @@ class SurfRepository {
         },
       );
       final post = SocialPostModel.fromJson(response.data!);
-      DemoSeed.posts.insert(0, post);
       return post;
     } on DioException catch (error) {
       if (isEmailVerificationRequired(error)) rethrow;
@@ -1040,31 +1247,13 @@ class SurfRepository {
       throw StateError('Could not create post right now.');
     } catch (error) {
       if (isEmailVerificationRequired(error)) rethrow;
-      final post = SocialPostModel(
-        id: 'post_${DateTime.now().millisecondsSinceEpoch}',
-        userId: DemoSeed.me.id,
-        authorName: DemoSeed.me.displayName,
-        authorHandle: DemoSeed.me.handle,
-        authorAvatarUrl: DemoSeed.me.avatarUrl,
-        authorPremium: DemoSeed.me.premium,
-        spotId: spotId,
-        postType: postType,
-        visibility: visibility,
-        body: body,
-        media: media,
-        meetupDate: meetupDate,
-        meetupEndDate: meetupEndDate,
-        createdAt: DateTime.now().toUtc().toIso8601String(),
-      );
-      DemoSeed.posts.insert(0, post);
-      return post;
+      throw StateError('Your post could not be confirmed. Please try again.');
     }
   }
 
   Future<void> deleteSocialPost(String postId) async {
     try {
       await _dio.delete<Map<String, dynamic>>('/social/posts/$postId');
-      DemoSeed.posts.removeWhere((post) => post.id == postId);
     } on DioException catch (error) {
       if (isEmailVerificationRequired(error)) rethrow;
       final detail = error.response?.data;
@@ -1076,29 +1265,15 @@ class SurfRepository {
   }
 
   Future<SocialEngagementModel> fetchSocialEngagement() async {
-    try {
-      final response = await _dio.get<Map<String, dynamic>>(
-        '/social/engagement',
-      );
-      return SocialEngagementModel.fromJson(response.data!);
-    } catch (error) {
-      if (isEmailVerificationRequired(error)) rethrow;
-      return SocialEngagementModel(
-        likedPostIds: const {},
-        repostedPostIds: const [],
-        reposts: const [],
-        likedCommentIds: const {},
-        rsvpPostIds: const {},
-        comments: const [],
-      );
-    }
+    final response = await _dio.get<Map<String, dynamic>>('/social/engagement');
+    return SocialEngagementModel.fromJson(response.data!);
   }
 
   Future<SocialRelationshipModel> fetchSocialRelationships() async {
     final response = await _dio.get<Map<String, dynamic>>(
       '/social/relationships',
     );
-    return SocialRelationshipModel.fromJson(response.data!);
+    return _confirmedSocialRelationships(response.data);
   }
 
   Future<List<SocialProfileModel>> fetchSocialProfiles() async {
@@ -1214,7 +1389,11 @@ class SurfRepository {
     final response = following
         ? await _dio.post<Map<String, dynamic>>('/social/follows/$userId')
         : await _dio.delete<Map<String, dynamic>>('/social/follows/$userId');
-    return SocialRelationshipModel.fromJson(response.data!);
+    final relationships = _confirmedSocialRelationships(response.data);
+    if (relationships.followedUserIds.contains(userId) != following) {
+      throw StateError('The follow change could not be confirmed.');
+    }
+    return relationships;
   }
 
   Future<SocialRelationshipModel> removeFollower({
@@ -1223,7 +1402,11 @@ class SurfRepository {
     final response = await _dio.delete<Map<String, dynamic>>(
       '/social/followers/$userId',
     );
-    return SocialRelationshipModel.fromJson(response.data!);
+    final relationships = _confirmedSocialRelationships(response.data);
+    if (relationships.followerUserIds.contains(userId)) {
+      throw StateError('The follower removal could not be confirmed.');
+    }
+    return relationships;
   }
 
   Future<SocialRelationshipModel> setUserBlocked({
@@ -1233,7 +1416,23 @@ class SurfRepository {
     final response = blocked
         ? await _dio.post<Map<String, dynamic>>('/social/blocks/$userId')
         : await _dio.delete<Map<String, dynamic>>('/social/blocks/$userId');
-    return SocialRelationshipModel.fromJson(response.data!);
+    final relationships = _confirmedSocialRelationships(response.data);
+    if (relationships.blockedUserIds.contains(userId) != blocked) {
+      throw StateError('The block change could not be confirmed.');
+    }
+    return relationships;
+  }
+
+  SocialRelationshipModel _confirmedSocialRelationships(
+    Map<String, dynamic>? data,
+  ) {
+    if (data == null ||
+        data['followed_user_ids'] is! List ||
+        data['follower_user_ids'] is! List ||
+        data['blocked_user_ids'] is! List) {
+      throw StateError('The relationship change could not be confirmed.');
+    }
+    return SocialRelationshipModel.fromJson(data);
   }
 
   Future<void> reportSocialContent({
@@ -1406,43 +1605,15 @@ class SurfRepository {
     XFile? thumbnail,
     ProgressCallback? onSendProgress,
   }) async {
-    try {
-      return await _uploadPostMediaDirect(
-        mediaType: 'video',
-        file: video,
-        thumbnail: thumbnail,
-        onSendProgress: onSendProgress,
-      );
-    } on DioException catch (error) {
-      if (isEmailVerificationRequired(error)) rethrow;
-      if (!_directUploadUnavailable(error)) rethrow;
-    }
-    return _uploadPostVideoRelay(
-      video: video,
+    // Videos must never silently fall back to relaying their bytes via Render.
+    // A missing direct-upload service is an actionable failure, not a reason
+    // to bypass its storage/bandwidth safeguards.
+    return _uploadPostMediaDirect(
+      mediaType: 'video',
+      file: video,
       thumbnail: thumbnail,
       onSendProgress: onSendProgress,
     );
-  }
-
-  Future<SocialMediaAttachmentModel> _uploadPostVideoRelay({
-    required XFile video,
-    XFile? thumbnail,
-    ProgressCallback? onSendProgress,
-  }) async {
-    final formData = <String, dynamic>{'file': await _multipartFile(video)};
-    if (thumbnail != null) {
-      formData['thumbnail'] = await _multipartFile(thumbnail);
-    }
-    final response = await _dio.post<Map<String, dynamic>>(
-      '/social/media',
-      options: Options(
-        sendTimeout: const Duration(minutes: 10),
-        receiveTimeout: const Duration(minutes: 2),
-      ),
-      onSendProgress: onSendProgress,
-      data: FormData.fromMap(formData),
-    );
-    return SocialMediaAttachmentModel.fromJson(response.data!);
   }
 
   Future<SocialMediaAttachmentModel> _uploadPostMediaDirect({
@@ -1451,6 +1622,7 @@ class SurfRepository {
     XFile? thumbnail,
     ProgressCallback? onSendProgress,
   }) async {
+    final snapshot = await _captureAccountRequest();
     final fileBytes = await file.length();
     final thumbnailBytes = thumbnail == null ? 0 : await thumbnail.length();
     final contentType = _mediaContentType(file, mediaType: mediaType);
@@ -1460,6 +1632,7 @@ class SurfRepository {
     String? reservationId;
     var uploadedToStorage = false;
     try {
+      await _ensureAccountRequestCurrent(snapshot);
       final reservationResponse = await _dio.post<Map<String, dynamic>>(
         '/social/media/uploads',
         options: Options(
@@ -1477,6 +1650,7 @@ class SurfRepository {
         },
       );
       final reservation = reservationResponse.data!;
+      await _ensureAccountRequestCurrent(snapshot);
       reservationId = reservation['id'] as String;
       final upload = reservation['upload'] as Map<String, dynamic>;
       await _putDirectUpload(
@@ -1486,6 +1660,7 @@ class SurfRepository {
         onSendProgress: onSendProgress,
       );
       final thumbnailUpload = reservation['thumbnail_upload'];
+      await _ensureAccountRequestCurrent(snapshot);
       if (thumbnail != null && thumbnailUpload is Map<String, dynamic>) {
         await _putDirectUpload(
           thumbnail,
@@ -1494,7 +1669,9 @@ class SurfRepository {
         );
       }
       uploadedToStorage = true;
+      await _ensureAccountRequestCurrent(snapshot);
       final completed = await _waitForCompletedUpload(reservationId);
+      await _ensureAccountRequestCurrent(snapshot);
       return SocialMediaAttachmentModel.fromJson(completed.data!);
     } catch (error) {
       if (isEmailVerificationRequired(error)) rethrow;
@@ -1661,7 +1838,7 @@ class SurfRepository {
 
   bool _directUploadUnavailable(DioException error) {
     final status = error.response?.statusCode;
-    return status == 404 || status == 409;
+    return status == 404;
   }
 
   String _mediaContentType(XFile file, {required String mediaType}) {
@@ -1698,7 +1875,7 @@ class SurfRepository {
           .toList();
     } catch (error) {
       if (isEmailVerificationRequired(error)) rethrow;
-      return DemoSeed.plans;
+      rethrow;
     }
   }
 
@@ -1762,18 +1939,10 @@ class SurfRepository {
       final favoriteSpotIds = List<String>.from(
         response.data!['favorite_spot_ids'] as List<dynamic>,
       );
-      DemoSeed.me = DemoSeed.me.copyWith(favoriteSpotIds: favoriteSpotIds);
-      await _demoPersistence.saveFavoriteSpotIds(favoriteSpotIds);
       return favoriteSpotIds;
     } catch (error) {
       if (isEmailVerificationRequired(error)) rethrow;
-      final favoriteSpotIds = [...DemoSeed.me.favoriteSpotIds];
-      if (!favoriteSpotIds.contains(spotId)) {
-        favoriteSpotIds.add(spotId);
-      }
-      DemoSeed.me = DemoSeed.me.copyWith(favoriteSpotIds: favoriteSpotIds);
-      await _demoPersistence.saveFavoriteSpotIds(favoriteSpotIds);
-      return favoriteSpotIds;
+      rethrow;
     }
   }
 
@@ -1785,33 +1954,33 @@ class SurfRepository {
       final favoriteSpotIds = List<String>.from(
         response.data!['favorite_spot_ids'] as List<dynamic>,
       );
-      DemoSeed.me = DemoSeed.me.copyWith(favoriteSpotIds: favoriteSpotIds);
-      await _demoPersistence.saveFavoriteSpotIds(favoriteSpotIds);
       return favoriteSpotIds;
     } catch (error) {
       if (isEmailVerificationRequired(error)) rethrow;
-      final favoriteSpotIds = [
-        for (final favoriteSpotId in DemoSeed.me.favoriteSpotIds)
-          if (favoriteSpotId != spotId) favoriteSpotId,
-      ];
-      DemoSeed.me = DemoSeed.me.copyWith(favoriteSpotIds: favoriteSpotIds);
-      await _demoPersistence.saveFavoriteSpotIds(favoriteSpotIds);
-      return favoriteSpotIds;
+      rethrow;
     }
   }
 }
 
 class FavoriteSpotIdsNotifier extends StateNotifier<Set<String>> {
-  FavoriteSpotIdsNotifier(this._repository, Ref ref)
-    : super(DemoSeed.me.favoriteSpotIds.toSet());
+  FavoriteSpotIdsNotifier(this._repository, this._ref)
+    : super(_ref.read(confirmedFavoriteSpotIdsProvider)) {
+    _ref.listen<Set<String>>(confirmedFavoriteSpotIdsProvider, (_, ids) {
+      if (mounted) state = ids;
+    });
+  }
 
   final SurfRepository _repository;
+  final Ref _ref;
+  final Set<String> _pending = {};
 
   void replaceAll(Iterable<String> spotIds) {
     state = spotIds.toSet();
   }
 
   Future<void> toggle(String spotId) async {
+    if (!_pending.add(spotId)) return;
+    final revision = _ref.read(accountSessionRevisionProvider);
     final previous = state;
     final shouldAdd = !state.contains(spotId);
     state = shouldAdd ? {...state, spotId} : {...state}
@@ -1821,10 +1990,16 @@ class FavoriteSpotIdsNotifier extends StateNotifier<Set<String>> {
       final nextIds = shouldAdd
           ? await _repository.addFavoriteSpot(spotId)
           : await _repository.removeFavoriteSpot(spotId);
-      state = nextIds.toSet();
+      if (mounted && _ref.read(accountSessionRevisionProvider) == revision) {
+        state = nextIds.toSet();
+      }
     } catch (error) {
-      state = previous;
-      if (isEmailVerificationRequired(error)) rethrow;
+      if (mounted && _ref.read(accountSessionRevisionProvider) == revision) {
+        state = previous;
+      }
+      rethrow;
+    } finally {
+      _pending.remove(spotId);
     }
   }
 }

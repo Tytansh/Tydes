@@ -1,3 +1,5 @@
+import 'dart:async';
+
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:go_router/go_router.dart';
@@ -10,29 +12,32 @@ import '../../core/widgets/feed_refresh_indicator.dart';
 import '../home/home_page.dart' show meProvider;
 import 'social_feed.dart';
 import 'social_profile.dart';
+import 'scoped_post_pagination.dart';
 
-final _publicProfileBundleProvider = FutureProvider((ref) async {
-  final repository = ref.watch(surfRepositoryProvider);
-  // Navigation already passed the verified account gate. Reuse that account
-  // and the feed's catalog rather than downloading/decoding both again.
-  final me = await ref.watch(meProvider.future);
-  if (!me.emailVerified) {
-    throw StateError('Verify your email to view profiles.');
-  }
-  final results = await Future.wait([
-    repository.fetchFriends(),
-    repository.fetchSocialPosts(),
-    ref.watch(travelFeedSpotsProvider.future),
-    repository.fetchSocialProfiles(),
-  ]);
-  return _PublicProfileBundle(
-    me: me,
-    friends: results[0] as List<FriendProfileModel>,
-    posts: results[1] as List<SocialPostModel>,
-    spots: results[2] as List<SpotModel>,
-    socialProfiles: results[3] as List<SocialProfileModel>,
-  );
-});
+final _publicProfileBundleProvider = FutureProvider.autoDispose
+    .family<_PublicProfileBundle, String>((ref, userId) async {
+      ref.watch(accountSessionRevisionProvider);
+      final repository = ref.watch(surfRepositoryProvider);
+      // Navigation already passed the verified account gate. Reuse that account
+      // and the feed's catalog rather than downloading/decoding both again.
+      final me = await ref.watch(meProvider.future);
+      if (!me.emailVerified) {
+        throw StateError('Verify your email to view profiles.');
+      }
+      final results = await Future.wait([
+        repository.fetchFriends(),
+        ref.watch(profilePostPagesProvider(userId).future),
+        ref.watch(travelFeedSpotsProvider.future),
+        repository.fetchSocialProfiles(),
+      ]);
+      return _PublicProfileBundle(
+        me: me,
+        friends: results[0] as List<FriendProfileModel>,
+        posts: results[1] as List<SocialPostModel>,
+        spots: results[2] as List<SpotModel>,
+        socialProfiles: results[3] as List<SocialProfileModel>,
+      );
+    });
 
 class PublicProfilePage extends ConsumerWidget {
   const PublicProfilePage({
@@ -47,18 +52,16 @@ class PublicProfilePage extends ConsumerWidget {
   final PublicProfilePreview? seedProfile;
 
   Future<void> _refreshProfile(WidgetRef ref) async {
-    ref.invalidate(_publicProfileBundleProvider);
-    await Future.wait([
-      ref.read(_publicProfileBundleProvider.future),
-      ref.refresh(socialEngagementHydrationProvider.future),
-    ]);
+    ref.invalidate(profilePostPagesProvider(userId));
+    ref.invalidate(_publicProfileBundleProvider(userId));
+    await Future.wait([ref.read(_publicProfileBundleProvider(userId).future)]);
   }
 
   @override
   Widget build(BuildContext context, WidgetRef ref) {
-    final bundle = ref.watch(_publicProfileBundleProvider);
+    final bundle = ref.watch(_publicProfileBundleProvider(userId));
+    final pages = ref.watch(profilePostPaginationProvider(userId));
     final account = ref.watch(meProvider);
-    ref.watch(socialEngagementHydrationProvider);
     ref.watch(socialRelationshipHydrationProvider);
     // FutureProvider retains previous data while dependencies reload. Never
     // display a previous account's private posts during an account switch.
@@ -97,134 +100,171 @@ class PublicProfilePage extends ConsumerWidget {
             _PublicProfileSafetyMenu(profile: headerProfile),
         ],
       ),
-      body: FeedRefreshIndicator(
-        onRefresh: () => _refreshProfile(ref),
-        child: visibleBundle.when(
-          skipLoadingOnReload: true,
-          data: (data) {
-            final profile = _buildResolvedProfile(userId, seedProfile, data);
-            final blockedUserIds = ref.watch(blockedUserIdsProvider);
-            final profileIsBlocked = blockedUserIds.contains(userId);
-            final userPosts = data.posts
-                .where((post) => post.userId == userId && !profileIsBlocked)
-                .toList();
-            if (initialPostId != null) {
-              userPosts.sort((a, b) {
-                if (a.id == initialPostId) return -1;
-                if (b.id == initialPostId) return 1;
-                return 0;
-              });
-            }
-            final isMe = data.me.id == userId;
-            final followedIds = ref.watch(followedUserIdsProvider);
-            final followerIds = ref.watch(followerUserIdsProvider);
-            final profileReposts = repostedItemsForProfile(
-              posts: data.posts,
-              profileUserId: userId,
-              currentUserId: data.me.id,
-              myRepostedPostIds: ref.watch(visibleRepostedPostIdsProvider),
-              myRepostActivityTimes: ref.watch(
-                visibleRepostActivityTimesProvider,
-              ),
+      body: NotificationListener<ScrollNotification>(
+        onNotification: (notification) {
+          if (notification.metrics.axis == Axis.vertical &&
+              notification.metrics.extentAfter < 900 &&
+              pages.canLoadMore) {
+            unawaited(
+              ref
+                  .read(profilePostPaginationProvider(userId).notifier)
+                  .loadMore(),
             );
-            final profileItems = [
-              for (final item in profileReposts)
-                _PublicProfileFeedItem.repost(item),
-              for (final post in userPosts) _PublicProfileFeedItem.post(post),
-            ]..sort((a, b) => b.activityAt.compareTo(a.activityAt));
-            final friends = _profileFriends(profile, data);
-            final followers = _profileFollowers(
-              profile,
-              data,
-              followedIds.contains(profile.userId),
-              isMe ? followerIds : const {},
-            );
-            final spotsById = {for (final spot in data.spots) spot.id: spot};
-            final itemIndexes = {
-              for (var index = 0; index < profileItems.length; index++)
-                profileItems[index].key: index + 1,
-            };
+          }
+          return false;
+        },
+        child: FeedRefreshIndicator(
+          onRefresh: () => _refreshProfile(ref),
+          child: visibleBundle.when(
+            skipLoadingOnReload: true,
+            data: (data) {
+              final allPosts = pages.initialized ? pages.posts : data.posts;
+              final profile = _buildResolvedProfile(userId, seedProfile, data);
+              final blockedUserIds = ref.watch(blockedUserIdsProvider);
+              final profileIsBlocked = blockedUserIds.contains(userId);
+              final userPosts = allPosts
+                  .where((post) => post.userId == userId && !profileIsBlocked)
+                  .toList();
+              if (initialPostId != null) {
+                userPosts.sort((a, b) {
+                  if (a.id == initialPostId) return -1;
+                  if (b.id == initialPostId) return 1;
+                  return 0;
+                });
+              }
+              final isMe = data.me.id == userId;
+              final followedIds = ref.watch(followedUserIdsProvider);
+              final followerIds = ref.watch(followerUserIdsProvider);
+              final profileReposts = repostedItemsForProfile(
+                posts: allPosts,
+                profileUserId: userId,
+                currentUserId: data.me.id,
+                myRepostedPostIds: ref.watch(visibleRepostedPostIdsProvider),
+                myRepostActivityTimes: ref.watch(
+                  visibleRepostActivityTimesProvider,
+                ),
+              );
+              final profileItems = [
+                for (final item in profileReposts)
+                  _PublicProfileFeedItem.repost(item),
+                for (final post in userPosts) _PublicProfileFeedItem.post(post),
+              ]..sort((a, b) => b.activityAt.compareTo(a.activityAt));
+              final friends = _profileFriends(profile, data);
+              final followers = _profileFollowers(
+                profile,
+                data,
+                followedIds.contains(profile.userId),
+                isMe ? followerIds : const {},
+              );
+              final spotsById = {for (final spot in data.spots) spot.id: spot};
+              final itemIndexes = {
+                for (var index = 0; index < profileItems.length; index++)
+                  profileItems[index].key: index + 1,
+              };
+              final hasFooter =
+                  pages.canLoadMore ||
+                  pages.isLoadingMore ||
+                  pages.error != null;
 
-            // The old children list mounted lazily, but still constructed every
-            // post configuration and repeatedly scanned all spots on rebuild.
-            // Build only nearby rows and retain their identity after reorder.
-            return ListView.builder(
+              // The old children list mounted lazily, but still constructed every
+              // post configuration and repeatedly scanned all spots on rebuild.
+              // Build only nearby rows and retain their identity after reorder.
+              return ListView.builder(
+                physics: const AlwaysScrollableScrollPhysics(),
+                padding: const EdgeInsets.all(20),
+                itemCount: 1 + profileItems.length + (hasFooter ? 1 : 0),
+                findChildIndexCallback: (key) {
+                  if (key == const ValueKey('public_profile_header')) return 0;
+                  if (key == const ValueKey('profile_paging_footer')) {
+                    return profileItems.length + 1;
+                  }
+                  return key is ValueKey<String>
+                      ? itemIndexes[key.value]
+                      : null;
+                },
+                itemBuilder: (context, index) {
+                  if (index == 0) {
+                    return Column(
+                      key: const ValueKey('public_profile_header'),
+                      crossAxisAlignment: CrossAxisAlignment.stretch,
+                      children: [
+                        _PublicProfileHero(
+                          profile: profile,
+                          postsCount:
+                              pages.totalCount ??
+                              userPosts.length + profileReposts.length,
+                          friends: friends,
+                          followers: followers,
+                          isMe: isMe,
+                          onPersonTap: (person) => _openProfileFromPublicPage(
+                            context,
+                            ref,
+                            person,
+                            data.me.id,
+                          ),
+                        ),
+                        const SizedBox(height: 18),
+                        if (profileIsBlocked)
+                          const _BlockedProfileNotice()
+                        else if (!isMe)
+                          FollowButton(userId: profile.userId, expanded: true),
+                        const SizedBox(height: 22),
+                        Text(
+                          'Posts',
+                          style: Theme.of(context).textTheme.titleLarge,
+                        ),
+                        const SizedBox(height: 12),
+                        if (profileItems.isEmpty) const _EmptyProfilePosts(),
+                      ],
+                    );
+                  }
+                  if (index == profileItems.length + 1) {
+                    return PostPaginationFooter(
+                      key: const ValueKey('profile_paging_footer'),
+                      state: pages,
+                      controller: ref.read(
+                        profilePostPaginationProvider(userId).notifier,
+                      ),
+                    );
+                  }
+                  final item = profileItems[index - 1];
+                  return Padding(
+                    key: ValueKey(item.key),
+                    padding: const EdgeInsets.only(bottom: 12),
+                    child: TydesDesktopPostWidth(
+                      child: _PublicProfilePostCard(
+                        profile: item.repostHeader == null
+                            ? profile
+                            : _profileFromPost(item.post),
+                        post: item.post,
+                        spot: spotsById[item.post.spotId],
+                        isMe: item.repostHeader == null
+                            ? isMe
+                            : data.me.id == item.post.userId,
+                        repostHeader: item.repostHeader,
+                      ),
+                    ),
+                  );
+                },
+              );
+            },
+            loading: () => ListView(
               physics: const AlwaysScrollableScrollPhysics(),
               padding: const EdgeInsets.all(20),
-              itemCount: 1 + profileItems.length,
-              findChildIndexCallback: (key) {
-                if (key == const ValueKey('public_profile_header')) return 0;
-                return key is ValueKey<String> ? itemIndexes[key.value] : null;
-              },
-              itemBuilder: (context, index) {
-                if (index == 0) {
-                  return Column(
-                    key: const ValueKey('public_profile_header'),
-                    crossAxisAlignment: CrossAxisAlignment.stretch,
-                    children: [
-                      _PublicProfileHero(
-                        profile: profile,
-                        postsCount: userPosts.length + profileReposts.length,
-                        friends: friends,
-                        followers: followers,
-                        isMe: isMe,
-                        onPersonTap: (person) => _openProfileFromPublicPage(
-                          context,
-                          ref,
-                          person,
-                          data.me.id,
-                        ),
-                      ),
-                      const SizedBox(height: 18),
-                      if (profileIsBlocked)
-                        const _BlockedProfileNotice()
-                      else if (!isMe)
-                        FollowButton(userId: profile.userId, expanded: true),
-                      const SizedBox(height: 22),
-                      Text(
-                        'Posts',
-                        style: Theme.of(context).textTheme.titleLarge,
-                      ),
-                      const SizedBox(height: 12),
-                      if (profileItems.isEmpty) const _EmptyProfilePosts(),
-                    ],
-                  );
-                }
-                final item = profileItems[index - 1];
-                return Padding(
-                  key: ValueKey(item.key),
-                  padding: const EdgeInsets.only(bottom: 12),
-                  child: TydesDesktopPostWidth(
-                    child: _PublicProfilePostCard(
-                      profile: item.repostHeader == null
-                          ? profile
-                          : _profileFromPost(item.post),
-                      post: item.post,
-                      spot: spotsById[item.post.spotId],
-                      isMe: item.repostHeader == null
-                          ? isMe
-                          : data.me.id == item.post.userId,
-                      repostHeader: item.repostHeader,
-                    ),
-                  ),
-                );
-              },
-            );
-          },
-          loading: () => ListView(
-            physics: const AlwaysScrollableScrollPhysics(),
-            padding: const EdgeInsets.all(20),
-            children: const [
-              SizedBox(
-                height: 280,
-                child: Center(child: CircularProgressIndicator()),
-              ),
-            ],
-          ),
-          error: (error, _) => ListView(
-            physics: const AlwaysScrollableScrollPhysics(),
-            padding: const EdgeInsets.all(20),
-            children: [Text(friendlyLoadErrorMessage(error, label: 'profile'))],
+              children: const [
+                SizedBox(
+                  height: 280,
+                  child: Center(child: CircularProgressIndicator()),
+                ),
+              ],
+            ),
+            error: (error, _) => ListView(
+              physics: const AlwaysScrollableScrollPhysics(),
+              padding: const EdgeInsets.all(20),
+              children: [
+                Text(friendlyLoadErrorMessage(error, label: 'profile')),
+              ],
+            ),
           ),
         ),
       ),
@@ -316,7 +356,7 @@ Future<void> _confirmAndBlockProfile(
     ),
   );
   if (confirmed != true || !context.mounted) return;
-  await blockSocialUser(ref, profile.userId);
+  if (!await blockSocialUser(ref, profile.userId)) return;
   ref.invalidate(_publicProfileBundleProvider);
   ref.invalidate(travelFeedPostsProvider);
   if (!context.mounted) return;

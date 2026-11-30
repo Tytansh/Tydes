@@ -2,6 +2,7 @@ import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:mobile_flutter/features/social/social_feed.dart';
+import 'package:mobile_flutter/core/network/surf_repository.dart';
 
 Future<void> _mount(WidgetTester tester) async {
   tester.view.devicePixelRatio = 1;
@@ -37,6 +38,48 @@ Future<void> _close(WidgetTester tester) async {
 }
 
 void main() {
+  testWidgets('an account boundary clears saved and mounted composer drafts', (
+    tester,
+  ) async {
+    await _mount(tester);
+    await tester.enterText(
+      find.byType(TextField),
+      'Private caption for account A',
+    );
+    final container = ProviderScope.containerOf(
+      tester.element(find.byType(TextField)),
+      listen: false,
+    );
+    // A mounted composer must not retain files/captions for the new account.
+    container.read(accountSessionRevisionProvider.notifier).state++;
+    await tester.pumpAndSettle();
+    expect(
+      tester.widget<TextField>(find.byType(TextField)).controller!.text,
+      isEmpty,
+    );
+    await tester.tap(find.text('Drafts'));
+    await tester.pumpAndSettle();
+    expect(find.text('No drafts yet.'), findsOneWidget);
+    expect(find.textContaining('Private caption'), findsNothing);
+  });
+
+  testWidgets(
+    'closed composer drafts cannot be restored after account switch',
+    (tester) async {
+      await _mount(tester);
+      await tester.enterText(find.byType(TextField), 'Unpublished A event');
+      final container = ProviderScope.containerOf(
+        tester.element(find.byType(TextField)),
+        listen: false,
+      );
+      await _close(tester);
+      container.read(accountSessionRevisionProvider.notifier).state++;
+      await _open(tester);
+      await tester.tap(find.text('Drafts'));
+      await tester.pumpAndSettle();
+      expect(find.text('No drafts yet.'), findsOneWidget);
+    },
+  );
   testWidgets(
     'closing and reopening the composer retains restorable caption drafts',
     (tester) async {

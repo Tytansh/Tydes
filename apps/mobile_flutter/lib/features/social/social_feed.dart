@@ -68,9 +68,14 @@ final postCommentsProvider = StateProvider<Map<String, List<SocialComment>>>(
   (ref) => demoPostComments,
 );
 final socialEngagementHydrationProvider = FutureProvider<void>((ref) async {
+  final revision = ref.watch(accountSessionRevisionProvider);
   final engagement = await ref
       .watch(surfRepositoryProvider)
       .fetchSocialEngagement();
+  if (!ref.exists(accountSessionRevisionProvider) ||
+      ref.read(accountSessionRevisionProvider) != revision) {
+    return;
+  }
   _applySocialEngagement(ref, engagement);
 });
 
@@ -998,7 +1003,7 @@ Future<void> _confirmAndBlockPostAuthor(
     ),
   );
   if (confirmed != true || !context.mounted) return;
-  await blockSocialUser(ref, post.userId);
+  if (!await blockSocialUser(ref, post.userId)) return;
   ref.invalidate(travelFeedPostsProvider);
   if (!context.mounted) return;
   ScaffoldMessenger.of(context).showSnackBar(
@@ -1660,7 +1665,7 @@ Future<void> _confirmAndBlockCommentAuthor(
     ),
   );
   if (confirmed != true || !context.mounted) return;
-  await blockSocialUser(ref, comment.userId);
+  if (!await blockSocialUser(ref, comment.userId)) return;
   ref.invalidate(travelFeedPostsProvider);
   if (!context.mounted) return;
   ScaffoldMessenger.of(context).showSnackBar(
