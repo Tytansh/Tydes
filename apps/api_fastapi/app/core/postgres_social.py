@@ -646,15 +646,16 @@ class PostgresSocialRepository:
         post_id: str,
         reposted: bool,
         created_at: datetime | None = None,
+        *,
+        notification: SocialNotification | None = None,
     ) -> None:
-        with self._connect() as connection:
+        with self._connect() as connection, connection.transaction():
             if reposted:
                 connection.execute(
                     """
                     INSERT INTO social_reposts (user_id, post_id, created_at)
                     VALUES (%s, %s, %s)
-                    ON CONFLICT (user_id, post_id) DO UPDATE
-                    SET created_at = EXCLUDED.created_at
+                    ON CONFLICT (user_id, post_id) DO NOTHING
                     """,
                     (user_id, post_id, _aware_datetime(created_at)),
                 )
@@ -666,9 +667,17 @@ class PostgresSocialRepository:
                     """,
                     (user_id, post_id),
                 )
+            self._sync_engagement_notification(connection, notification, reposted)
 
-    def set_rsvp(self, user_id: str, post_id: str, joined: bool) -> None:
-        with self._connect() as connection:
+    def set_rsvp(
+        self,
+        user_id: str,
+        post_id: str,
+        joined: bool,
+        *,
+        notification: SocialNotification | None = None,
+    ) -> None:
+        with self._connect() as connection, connection.transaction():
             if joined:
                 connection.execute(
                     """
@@ -686,6 +695,38 @@ class PostgresSocialRepository:
                     """,
                     (user_id, post_id),
                 )
+            self._sync_engagement_notification(connection, notification, joined)
+
+    def _sync_engagement_notification(
+        self,
+        connection: Any,
+        notification: SocialNotification | None,
+        active: bool,
+    ) -> None:
+        """Save the alert with the action, without making retries unread again."""
+        if notification is None or notification.recipient_user_id == notification.actor_user_id:
+            return
+        if not active:
+            connection.execute(
+                "DELETE FROM social_notifications WHERE id = %s",
+                (notification.id,),
+            )
+            return
+        connection.execute(
+            """
+            INSERT INTO social_notifications
+                (id, recipient_user_id, actor_user_id, payload, created_at)
+            VALUES (%s, %s, %s, %s, %s)
+            ON CONFLICT (id) DO NOTHING
+            """,
+            (
+                notification.id,
+                notification.recipient_user_id,
+                notification.actor_user_id,
+                self._jsonb(notification.model_dump(mode="json")),
+                _aware_datetime(notification.created_at),
+            ),
+        )
 
     def list_rsvp_user_ids(self, post_id: str) -> list[str]:
         with self._connect() as connection:

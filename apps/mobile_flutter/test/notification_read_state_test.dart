@@ -82,6 +82,9 @@ Future<ProviderContainer> _show(
   final container = ProviderContainer(
     overrides: [
       inboxForegroundAccountProvider.overrideWith((_) => 'first'),
+      inboxUnreadCountsProvider.overrideWith(
+        (_) async => const InboxUnreadCounts(accountId: 'first'),
+      ),
       notificationReadApiProvider.overrideWithValue(api),
       socialNotificationsProvider.overrideWith(
         (ref) async => notifications(ref.watch(inboxForegroundAccountProvider)),

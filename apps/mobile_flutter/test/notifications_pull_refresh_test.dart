@@ -55,6 +55,9 @@ Future<ProviderContainer> _show(
     overrides: [
       socialNotificationsProvider.overrideWith((_) => read()),
       inboxForegroundAccountProvider.overrideWith((_) => 'viewer'),
+      inboxUnreadCountsProvider.overrideWith(
+        (_) async => const InboxUnreadCounts(accountId: 'viewer'),
+      ),
       notificationReadApiProvider.overrideWithValue(_QuietReadApi()),
       meProvider.overrideWith(
         (_) => throw StateError('No account refresh allowed'),

@@ -32,6 +32,29 @@ class _SocialNotificationsPageState
   final Set<String> _confirmedReadIds = {};
   final Set<String> _pendingReadIds = {};
   String? _markReadError;
+  bool _wasCurrent = false;
+  bool _refreshQueued = false;
+  String? _refreshAfterLoadAccount;
+
+  void _queueActivityRefresh(String accountId) {
+    if (_refreshQueued) return;
+    _refreshQueued = true;
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      _refreshQueued = false;
+      if (!mounted ||
+          ref.read(inboxForegroundAccountProvider) != accountId ||
+          ModalRoute.of(context)?.isCurrent != true) {
+        return;
+      }
+      if (ref.read(socialNotificationsProvider).isLoading) {
+        // Do not cancel an in-flight fetch. One follow-up reads activity that
+        // may have arrived after that request's server snapshot.
+        _refreshAfterLoadAccount = accountId;
+        return;
+      }
+      ref.invalidate(socialNotificationsProvider);
+    });
+  }
 
   void _scheduleRead(String? accountId, List<SocialNotificationModel> items) {
     if (_readAccount != accountId) {
@@ -111,6 +134,45 @@ class _SocialNotificationsPageState
   Widget build(BuildContext context) {
     final accountId = ref.watch(inboxForegroundAccountProvider);
     final notifications = ref.watch(socialNotificationsProvider);
+    final current = ModalRoute.of(context)?.isCurrent == true;
+
+    ref.listen<AsyncValue<InboxUnreadCounts>>(inboxUnreadCountsProvider, (
+      previous,
+      next,
+    ) {
+      if (next.isLoading || next.hasError) return;
+      final before = previous?.valueOrNull;
+      final after = next.valueOrNull;
+      if (accountId != null &&
+          before?.accountId == accountId &&
+          after?.accountId == accountId &&
+          after!.notifications > before!.notifications &&
+          ModalRoute.of(context)?.isCurrent == true) {
+        _queueActivityRefresh(accountId);
+      }
+    });
+    ref.listen<AsyncValue<List<SocialNotificationModel>>>(
+      socialNotificationsProvider,
+      (_, next) {
+        final waitingAccount = _refreshAfterLoadAccount;
+        if (next.isLoading || waitingAccount == null) return;
+        _refreshAfterLoadAccount = null;
+        if (waitingAccount == ref.read(inboxForegroundAccountProvider) &&
+            ModalRoute.of(context)?.isCurrent == true) {
+          _queueActivityRefresh(waitingAccount);
+        }
+      },
+    );
+
+    if (current && !_wasCurrent && accountId != null) {
+      // This provider survives route changes. Reopening the inbox (including
+      // returning from a post/profile) must not display a permanently cached
+      // list while the shell's independently polled unread badge moves ahead.
+      // A first uncached request is already fresh and should not be restarted.
+      if (!notifications.isLoading) _queueActivityRefresh(accountId);
+    }
+    if (!current) _refreshAfterLoadAccount = null;
+    _wasCurrent = current;
 
     return Scaffold(
       appBar: AppBar(title: const Text('Notifications')),

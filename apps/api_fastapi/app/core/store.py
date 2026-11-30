@@ -2134,45 +2134,113 @@ class DemoStore:
         return self.social_engagement_state()
 
     def set_post_repost(self, post_id: str, reposted: bool) -> SocialEngagementState | None:
-        if self.get_post(post_id) is None:
+        post = self._get_engagement_post(post_id)
+        if post is None:
             return None
+        notification = self._post_activity_notification(post, "repost")
         if self.postgres_social is not None:
-            self.postgres_social.set_repost(self.user.id, post_id, reposted)
-            return self.social_engagement_state()
-        self.reposts = [
-            item for item in self.reposts if item.post_id != post_id
-        ]
-        if reposted:
-            self.reposts.insert(
-                0,
-                SocialRepost(post_id=post_id, created_at=datetime.now(timezone.utc)),
+            self.postgres_social.set_repost(
+                self.user.id, post_id, reposted, notification=notification,
             )
-        self._save_state()
+            return self.social_engagement_state()
+        with self._state_lock:
+            previous_reposts, previous_notifications = self.reposts, self.social_notifications
+            existing = next((item for item in self.reposts if item.post_id == post_id), None)
+            self.reposts = [item for item in self.reposts if item.post_id != post_id]
+            if reposted:
+                self.reposts.insert(0, existing or SocialRepost(
+                    post_id=post_id, created_at=datetime.now(timezone.utc),
+                ))
+            self._sync_local_activity_notification(notification, reposted)
+            try:
+                self._save_state()
+            except Exception:
+                self.reposts, self.social_notifications = previous_reposts, previous_notifications
+                raise
         return self.social_engagement_state()
 
     def set_event_rsvp(self, post_id: str, joined: bool) -> SocialEngagementState | None:
-        post = self.get_post(post_id)
+        post = self._get_engagement_post(post_id)
         if post is None:
             return None
         if post.post_type not in {"surf_plan", "looking_for_buddy"}:
             return None
         # The organizer is always going and cannot leave their own event.
         joined = joined or post.user_id == self.user.id
+        notification = self._post_activity_notification(post, "event")
         if self.postgres_social is not None:
-            self.postgres_social.set_rsvp(self.user.id, post_id, joined)
+            self.postgres_social.set_rsvp(
+                self.user.id, post_id, joined, notification=notification,
+            )
             return self.social_engagement_state()
-        if joined:
-            self.rsvp_post_ids.add(post_id)
-            self.rsvp_user_ids_by_post.setdefault(post_id, set()).add(
-                self.user.id
-            )
-        else:
-            self.rsvp_post_ids.discard(post_id)
-            self.rsvp_user_ids_by_post.setdefault(post_id, set()).discard(
-                self.user.id
-            )
-        self._save_state()
+        with self._state_lock:
+            previous_ids = self.rsvp_post_ids.copy()
+            previous_members = {key: value.copy() for key, value in self.rsvp_user_ids_by_post.items()}
+            previous_notifications = self.social_notifications
+            if joined:
+                self.rsvp_post_ids.add(post_id)
+                self.rsvp_user_ids_by_post.setdefault(post_id, set()).add(self.user.id)
+            else:
+                self.rsvp_post_ids.discard(post_id)
+                self.rsvp_user_ids_by_post.setdefault(post_id, set()).discard(self.user.id)
+            self._sync_local_activity_notification(notification, joined)
+            try:
+                self._save_state()
+            except Exception:
+                self.rsvp_post_ids = previous_ids
+                self.rsvp_user_ids_by_post = previous_members
+                self.social_notifications = previous_notifications
+                raise
         return self.social_engagement_state()
+
+    def _get_engagement_post(self, post_id: str) -> SocialPost | None:
+        """Social actions must respect the same visibility and blocks as the feed."""
+        post = self.get_visible_post(post_id, self.user.id)
+        if post is None or self.user.banned:
+            return None
+        if self.user.id in self._blocked_user_ids_for(post.user_id):
+            return None
+        if self.postgres_social is None:
+            from app.core.direct_messages import JsonDirectMessageRepository
+            blocked = JsonDirectMessageRepository(
+                Path(self.state_file).with_name("direct_messages.json")
+            ).blocked_users_either_direction(self.user.id)
+            if post.user_id in blocked:
+                return None
+        return post
+
+    def _post_activity_notification(
+        self, post: SocialPost, activity: Literal["event", "repost"],
+    ) -> SocialNotification | None:
+        if post.user_id == self.user.id:
+            return None
+        is_event = post.post_type in {"surf_plan", "looking_for_buddy"}
+        return SocialNotification(
+            id=f"notif_{activity}_{self.user.id}_{post.id}",
+            recipient_user_id=post.user_id,
+            actor_user_id=self.user.id,
+            actor_name=self.user.display_name or self.user.handle or "Someone",
+            actor_handle=self.user.handle or None,
+            actor_avatar_url=self.user.avatar_url,
+            actor_premium=self.user.premium,
+            type=activity,
+            message=("joined your event." if activity == "event" else
+                     "reposted your event." if is_event else "reposted your post."),
+            post_id=post.id,
+            preview=post.body,
+            created_at=datetime.now(timezone.utc),
+        )
+
+    def _sync_local_activity_notification(
+        self, notification: SocialNotification | None, active: bool,
+    ) -> None:
+        if notification is None:
+            return
+        if not active:
+            self._delete_social_notification(notification.id)
+        elif not any(item.id == notification.id for item in self.social_notifications):
+            # Idempotent retries must not replace read_at or bump the timestamp.
+            self.social_notifications = [notification, *self.social_notifications]
 
     def list_event_attendees(self, post_id: str) -> list[EventAttendee] | None:
         post = self.get_post(post_id)

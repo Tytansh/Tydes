@@ -15,8 +15,10 @@ Future<ProviderContainer> _show(
   WidgetTester tester, {
   required double width,
   double height = 932,
+  double topInset = 0,
   double bottomInset = 0,
   double textScale = 1,
+  int unreadCount = 0,
 }) async {
   tester.view.devicePixelRatio = 1;
   tester.view.physicalSize = Size(width, height);
@@ -29,7 +31,11 @@ Future<ProviderContainer> _show(
       travelFeedSpotsProvider.overrideWith((_) async => []),
       socialRelationshipHydrationProvider.overrideWith((_) async {}),
       inboxUnreadCountsProvider.overrideWith(
-        (_) async => InboxUnreadCounts(accountId: DemoSeed.me.id),
+        (_) async => InboxUnreadCounts(
+          accountId: DemoSeed.me.id,
+          messages: unreadCount,
+          notifications: unreadCount,
+        ),
       ),
       shellPagesProvider.overrideWithValue(const [
         HomePage(),
@@ -48,8 +54,8 @@ Future<ProviderContainer> _show(
         theme: AppTheme.dark(),
         builder: (context, child) => MediaQuery(
           data: MediaQuery.of(context).copyWith(
-            padding: EdgeInsets.only(bottom: bottomInset),
-            viewPadding: EdgeInsets.only(bottom: bottomInset),
+            padding: EdgeInsets.only(top: topInset, bottom: bottomInset),
+            viewPadding: EdgeInsets.only(top: topInset, bottom: bottomInset),
             textScaler: TextScaler.linear(textScale),
           ),
           child: child!,
@@ -142,7 +148,7 @@ void main() {
         final navigation = tester.widget<NavigationBar>(
           find.byType(NavigationBar),
         );
-        expect(appBar.preferredSize.height, phone ? 44 : 56);
+        expect(appBar.preferredSize.height, 56);
         expect(tester.getSize(find.byType(NavigationBar)).height, 80);
         expect(navigation.height, phone ? 80 : null);
         expect(navigation.destinations, hasLength(5));
@@ -210,6 +216,93 @@ void main() {
     await tester.pumpWidget(const SizedBox.shrink());
     await tester.pump();
   });
+
+  for (final width in [320.0, 390.0, 430.0]) {
+    for (final topInset in [0.0, 59.0]) {
+      for (final textScale in [1.0, 1.5, 2.0]) {
+        testWidgets(
+          'unread badge glyphs fit phone top bar at width $width, safe top $topInset, scale $textScale',
+          (tester) async {
+            for (final count in [1, 12, 120]) {
+              await _show(
+                tester,
+                width: width,
+                topInset: topInset,
+                bottomInset: 34,
+                textScale: textScale,
+                unreadCount: count,
+              );
+              final bar = find.byType(AppBar);
+              final barRect = tester.getRect(bar);
+              expect(barRect.top, topInset);
+              expect(barRect.height, 56);
+              final badges = find.descendant(
+                of: bar,
+                matching: find.byType(Badge),
+              );
+              expect(badges, findsNWidgets(2));
+              for (final badge in badges.evaluate()) {
+                final badgeFinder = find.byWidget(badge.widget);
+                final pill = find.descendant(
+                  of: badgeFinder,
+                  matching: find.byWidgetPredicate(
+                    (widget) =>
+                        widget is Container &&
+                        widget.decoration is ShapeDecoration &&
+                        (widget.decoration! as ShapeDecoration).shape
+                            is StadiumBorder,
+                  ),
+                );
+                expect(pill, findsOneWidget);
+                final pillRect = tester.getRect(pill);
+                expect(
+                  pillRect.top,
+                  greaterThanOrEqualTo(barRect.top),
+                  reason: 'The full badge $count pill must fit above the icon.',
+                );
+                expect(pillRect.bottom, lessThanOrEqualTo(barRect.bottom));
+                expect(pillRect.left, greaterThanOrEqualTo(barRect.left));
+                expect(pillRect.right, lessThanOrEqualTo(barRect.right));
+                final label = find.descendant(
+                  of: badgeFinder,
+                  matching: find.text('$count'),
+                );
+                expect(label, findsOneWidget);
+                final paragraph = tester.renderObject<RenderParagraph>(label);
+                expect(paragraph.didExceedMaxLines, isFalse);
+                final boxes = paragraph.getBoxesForSelection(
+                  TextSelection(baseOffset: 0, extentOffset: '$count'.length),
+                );
+                expect(boxes, isNotEmpty);
+                for (final box in boxes) {
+                  final glyphRect = box.toRect();
+                  final topLeft = paragraph.localToGlobal(glyphRect.topLeft);
+                  final bottomRight = paragraph.localToGlobal(
+                    glyphRect.bottomRight,
+                  );
+                  expect(
+                    topLeft.dy,
+                    greaterThanOrEqualTo(barRect.top),
+                    reason: 'Badge $count must not be cut off above the bar.',
+                  );
+                  expect(
+                    bottomRight.dy,
+                    lessThanOrEqualTo(barRect.bottom),
+                    reason: 'Badge $count must stay within the toolbar.',
+                  );
+                  expect(topLeft.dx, greaterThanOrEqualTo(barRect.left));
+                  expect(bottomRight.dx, lessThanOrEqualTo(barRect.right));
+                }
+              }
+              expect(tester.takeException(), isNull);
+              await tester.pumpWidget(const SizedBox.shrink());
+              await tester.pump();
+            }
+          },
+        );
+      }
+    }
+  }
 
   testWidgets('iPhone home-indicator inset stays below compact navigation', (
     tester,

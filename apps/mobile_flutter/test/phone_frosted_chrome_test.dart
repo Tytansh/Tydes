@@ -122,7 +122,7 @@ void main() {
           findsNothing,
         );
       }
-      expect(tester.getSize(find.byType(AppBar)).height, 44);
+      expect(tester.getSize(find.byType(AppBar)).height, 56);
       expect(tester.getSize(find.byType(NavigationBar)).height, 114);
       final tintRects = _tints.evaluate().map(
         (element) => tester.getRect(find.byWidget(element.widget)),
@@ -144,7 +144,7 @@ void main() {
     expect(viewport.top, 59);
     expect(viewport.bottom, 932);
     expect(chrome.viewportHeight, 873);
-    expect(chrome.insets, const EdgeInsets.only(top: 44, bottom: 114));
+    expect(chrome.insets, const EdgeInsets.only(top: 56, bottom: 114));
     expect(tester.getTopLeft(find.byType(Card).first).dy, bar.bottom + 20);
     await tester.drag(find.byType(CustomScrollView), const Offset(0, -160));
     await tester.pumpAndSettle();

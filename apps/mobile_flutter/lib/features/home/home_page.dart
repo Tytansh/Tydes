@@ -106,7 +106,9 @@ class HomePage extends ConsumerWidget {
     return Scaffold(
       extendBodyBehindAppBar: phone,
       appBar: AppBar(
-        toolbarHeight: phone ? 44 : null,
+        // Keep unread badges and their full tap targets inside the phone bar.
+        // The compressed 44px toolbar clipped badges above the icon buttons.
+        toolbarHeight: phone ? kToolbarHeight : null,
         titleSpacing: 12,
         title: _FeedSearchPill(onTap: () => context.push('/people-search')),
         backgroundColor: phone
@@ -126,6 +128,9 @@ class HomePage extends ConsumerWidget {
         actions: [
           InboxUnreadBadge(
             count: inboxCounts.messages,
+            // Badge defaults extend above the entire IconButton. Inset the
+            // pill so enlarged unread text stays inside the toolbar too.
+            offset: const Offset(0, 4),
             child: IconButton(
               tooltip: 'Messages',
               onPressed: () => context.push('/messages'),
@@ -134,6 +139,7 @@ class HomePage extends ConsumerWidget {
           ),
           InboxUnreadBadge(
             count: inboxCounts.notifications,
+            offset: const Offset(0, 4),
             child: IconButton(
               tooltip: 'Notifications',
               onPressed: () => context.push('/notifications'),
@@ -187,7 +193,7 @@ class HomePage extends ConsumerWidget {
         builder: (context, constraints) {
           final overlays = phone
               ? EdgeInsets.only(
-                  top: 44,
+                  top: kToolbarHeight,
                   bottom: MediaQuery.paddingOf(context).bottom,
                 )
               : EdgeInsets.zero;

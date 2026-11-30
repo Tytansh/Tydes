@@ -72,12 +72,19 @@ InboxUnreadCounts watchInboxCounts(WidgetRef ref, String? accountId) {
 
 /// A pill grows for 12/120/etc instead of clipping digits into a fixed circle.
 class InboxUnreadBadge extends StatelessWidget {
-  const InboxUnreadBadge({super.key, required this.count, required this.child});
+  const InboxUnreadBadge({
+    super.key,
+    required this.count,
+    required this.child,
+    this.offset,
+  });
   final int count;
   final Widget child;
+  final Offset? offset;
   @override
   Widget build(BuildContext context) => Badge(
     isLabelVisible: count > 0,
+    offset: offset,
     backgroundColor: Theme.of(context).colorScheme.error,
     textColor: Theme.of(context).colorScheme.onError,
     label: Text('$count', key: ValueKey('unread-count-$count')),
