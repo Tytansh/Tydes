@@ -265,6 +265,30 @@ class PostgresSocialRepository:
         payload["rsvp_count"] = int(row["rsvp_count"])
         return SocialPost.model_validate(payload)
 
+    def update_post_media_dimensions(
+        self, post_id: str, user_id: str, media_id: str, url: str,
+        *, width: int, height: int,
+    ) -> bool:
+        """Patch only dimensions on the current row, preserving concurrent edits."""
+        with self._connect() as connection, connection.transaction():
+            row = connection.execute(
+                "SELECT payload FROM social_posts WHERE id=%s AND user_id=%s FOR UPDATE",
+                (post_id, user_id),
+            ).fetchone()
+            if row is None:
+                return False
+            payload = _payload_dict(row["payload"])
+            media = payload.get("media", [])
+            item = next((item for item in media if item.get("id") == media_id and item.get("url") == url), None)
+            if item is None:
+                return False
+            item.update(width=width, height=height, dimensions_verified=True)
+            connection.execute(
+                "UPDATE social_posts SET payload=%s,updated_at=NOW() WHERE id=%s AND user_id=%s",
+                (self._jsonb(payload), post_id, user_id),
+            )
+            return True
+
     def list_event_chat_posts(self, user_id: str, limit: int = 200) -> list[SocialPost]:
         # Membership is the event ID itself; an empty room exists as soon as the
         # event exists. Do not derive the inbox from the latest 50 feed posts.

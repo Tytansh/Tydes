@@ -316,6 +316,7 @@ class SocialMediaAttachment(BaseModel):
     fallback_url: str | None = None
     width: int | None = None
     height: int | None = None
+    dimensions_verified: bool = False
     alt_text: str | None = None
 
 

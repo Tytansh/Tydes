@@ -56,16 +56,18 @@ class LocalMediaStorage(MediaStorage):
 
 
 class R2MediaStorage(MediaStorage):
-    def __init__(self) -> None:
+    def __init__(self, *, metadata_probe: bool = False) -> None:
         self.bucket = _required_env("CLOUDFLARE_R2_BUCKET")
         self.public_url = _required_env("CLOUDFLARE_R2_PUBLIC_URL").rstrip("/")
         self.prefix = os.getenv("CLOUDFLARE_R2_PREFIX", "uploads").strip("/")
         self._client = None
+        self._metadata_probe = metadata_probe
 
     @property
     def client(self):
         if self._client is None:
             import boto3
+            from botocore.config import Config
 
             self._client = boto3.client(
                 "s3",
@@ -75,6 +77,9 @@ class R2MediaStorage(MediaStorage):
                     "CLOUDFLARE_R2_SECRET_ACCESS_KEY"
                 ),
                 region_name="auto",
+                config=(Config(connect_timeout=2, read_timeout=3,
+                               retries={"total_max_attempts": 1})
+                        if getattr(self, "_metadata_probe", False) else None),
             )
         return self._client
 

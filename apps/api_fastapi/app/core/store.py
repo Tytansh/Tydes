@@ -2508,6 +2508,30 @@ class DemoStore:
         )
         return post if post.user_id in following else None
 
+    def update_post_media_dimensions(
+        self, post_id: str, user_id: str, media_id: str, url: str,
+        *, width: int, height: int,
+    ) -> bool:
+        if self.postgres_social is not None:
+            return self.postgres_social.update_post_media_dimensions(
+                post_id, user_id, media_id, url, width=width, height=height,
+            )
+        with self._state_lock:
+            post = next((post for post in self.posts if post.id == post_id and post.user_id == user_id), None)
+            if post is None:
+                return False
+            item = next((item for item in post.media if item.id == media_id and item.url == url), None)
+            if item is None:
+                return False
+            previous = item.width, item.height, item.dimensions_verified
+            item.width, item.height, item.dimensions_verified = width, height, True
+            try:
+                self._save_state()
+            except Exception:
+                item.width, item.height, item.dimensions_verified = previous
+                raise
+            return True
+
     def get_comment(self, comment_id: str) -> SocialComment | None:
         if self.postgres_social is not None:
             return self.postgres_social.get_comment(comment_id)

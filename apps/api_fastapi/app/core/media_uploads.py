@@ -133,6 +133,25 @@ class MediaUploadLedger:
                 return None
             return reservation
 
+    def get_completed_social_batch(self, media_ids: list[str]) -> list[UploadReservation]:
+        """One bounded local/database read; never contacts a media provider."""
+        identifiers = list(dict.fromkeys(media_ids))[:300]
+        if not identifiers:
+            return []
+        if self.database_url is not None:
+            with self._connect() as connection:
+                rows = connection.execute(
+                    """SELECT * FROM media_upload_reservations
+                    WHERE id=ANY(%s) AND purpose='social' AND status=ANY(%s)
+                        AND media_width>0 AND media_height>0""",
+                    (identifiers, ["complete", "used"]),
+                ).fetchall()
+            return [_reservation_from_row(row) for row in rows]
+        with self._lock:
+            return [row for identifier in identifiers if (row := self._memory.get(identifier)) is not None
+                    and row.purpose == "social" and row.status in {"complete", "used"}
+                    and row.media_width is not None and row.media_height is not None]
+
     def set_status(
         self,
         reservation_id: str,
@@ -190,6 +209,37 @@ class MediaUploadLedger:
                     or row.media_type != "video" or row.storage_provider != "bunny_stream"
                     or row.status != "pending"):
                 raise ValueError("Video upload is no longer active.")
+            result = replace(row, status="complete", media_width=width, media_height=height)
+            self._memory[reservation_id] = result
+            return result
+
+    def complete_social_photo(
+        self, reservation_id: str, user_id: str,
+        *, width: int, height: int,
+    ) -> UploadReservation:
+        """Persist bounded image-header dimensions with the completion transition."""
+        if (type(width) is not int or type(height) is not int
+                or not 0 < width <= 32768 or not 0 < height <= 32768):
+            raise ValueError("Photo dimensions are invalid.")
+        if self.database_url is not None:
+            with self._connect() as connection:
+                row = connection.execute(
+                    """UPDATE media_upload_reservations
+                    SET status='complete',media_width=%s,media_height=%s,updated_at=NOW()
+                    WHERE id=%s AND user_id=%s AND purpose='social'
+                        AND media_type='photo' AND storage_provider='r2'
+                        AND status='pending' RETURNING *""",
+                    (width, height, reservation_id, user_id),
+                ).fetchone()
+            if row is None:
+                raise ValueError("Photo upload is no longer active.")
+            return _reservation_from_row(row)
+        with self._lock:
+            row = self._memory.get(reservation_id)
+            if (row is None or row.user_id != user_id or row.purpose != "social"
+                    or row.media_type != "photo" or row.storage_provider != "r2"
+                    or row.status != "pending"):
+                raise ValueError("Photo upload is no longer active.")
             result = replace(row, status="complete", media_width=width, media_height=height)
             self._memory[reservation_id] = result
             return result
@@ -436,7 +486,8 @@ class MediaUploadLedger:
         self,
         user_id: str,
         attachments: list[tuple[str, str, str, str]],
-    ) -> None:
+    ) -> list[UploadReservation]:
+        completed = []
         for media_id, media_type, url, thumbnail_url in attachments:
             reservation = self.get(media_id, user_id)
             if reservation is None or reservation.purpose != "social" or reservation.status not in {"complete", "used"}:
@@ -447,6 +498,8 @@ class MediaUploadLedger:
                 or reservation.thumbnail_public_url != thumbnail_url
             ):
                 raise ValueError("Upload details do not match the reserved media.")
+            completed.append(reservation)
+        return completed
 
     def mark_used(self, user_id: str, media_ids: list[str]) -> None:
         for media_id in media_ids:

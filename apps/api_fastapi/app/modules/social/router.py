@@ -12,6 +12,7 @@ from app.core.auth import optional_authenticated_user, require_authenticated_use
 from app.core.bunny_stream import BunnyStreamClient, bunny_stream_enabled
 from app.core.email_sender import send_moderation_report_email
 from app.core.feed_pagination import FEED_CURSOR_MAX_LENGTH, FEED_PAGE_MAX_SIZE, FeedPage
+from app.core.image_metadata import IMAGE_HEADER_MAX_BYTES, image_display_dimensions
 from app.core.media_cleanup import queue_post_media_deletion, run_media_cleanup
 from app.core.media_storage import R2MediaStorage, configured_media_storage
 from app.core.media_uploads import (
@@ -29,6 +30,7 @@ from app.core.rate_limit import (
 from app.core.runtime import DEFAULT_PUBLIC_BACKEND_URL, public_backend_url
 from app.core.models import SocialMediaAttachment, SocialPost
 from app.core.store import store
+from app.core.social_media_dimensions import resolve_post_media_dimensions, with_verified_upload_dimensions
 from app.core.video_metadata import mp4_duration_seconds
 
 router = APIRouter(prefix="/social", tags=["social"])
@@ -155,7 +157,7 @@ def list_posts(
     _limit_public_read(request, "posts", limit=240)
     current_user = optional_authenticated_user(request)
     current_user_id = current_user.id if current_user is not None else None
-    return list(store.list_posts(current_user_id=current_user_id, limit=limit))
+    return with_verified_upload_dimensions(list(store.list_posts(current_user_id=current_user_id, limit=limit)))
 
 
 @router.get("/feed", response_model=FeedPage)
@@ -167,7 +169,10 @@ def list_feed(
 ):
     _limit_public_read(request, "feed", limit=240)
     try:
-        return store.list_feed_page(user.id, limit=limit, cursor=cursor)
+        page = store.list_feed_page(user.id, limit=limit, cursor=cursor)
+        posts = with_verified_upload_dimensions([entry.post for entry in page.items])
+        return page.model_copy(update={"items": [entry.model_copy(update={"post": post})
+                                                for entry, post in zip(page.items, posts, strict=True)]})
     except ValueError as error:
         raise HTTPException(status_code=400, detail="Invalid feed cursor. Refresh the feed and try again.") from error
 
@@ -316,7 +321,20 @@ def get_post(post_id: str, request: Request, user=Depends(require_authenticated_
     post = store.get_visible_post(post_id, user.id)
     if post is None:
         raise HTTPException(status_code=404, detail="Post not found.")
-    return post
+    return with_verified_upload_dimensions([post])[0]
+
+
+@router.post("/posts/{post_id}/media-dimensions")
+def get_post_media_dimensions(
+    post_id: str, request: Request, response: Response,
+    user=Depends(require_authenticated_user),
+):
+    _limit_public_read(request, "media-dimensions", limit=120)
+    response.headers["Cache-Control"] = "private, no-store"
+    post = store.get_visible_post(post_id, user.id)
+    if post is None:
+        raise HTTPException(status_code=404, detail="Post not found.")
+    return resolve_post_media_dimensions(post, user.id)
 
 
 @router.post("/posts/{post_id}/likes")
@@ -780,6 +798,20 @@ def complete_direct_media_upload(
             reservation.expected_bytes,
             reservation.content_type,
         )
+        dimensions = None
+        if reservation.media_type == "photo":
+            try:
+                dimensions = image_display_dimensions(
+                    storage.read_object_range(
+                        reservation.pending_name, 0,
+                        min(IMAGE_HEADER_MAX_BYTES, media_metadata.size) - 1,
+                    ),
+                    reservation.content_type,
+                )
+            except Exception:
+                # Geometry is an optional optimization, not a new upload gate.
+                # Large EXIF/ICC headers may exceed the bounded range probe.
+                dimensions = None
         if reservation.media_type == "video":
             duration = mp4_duration_seconds(
                 storage,
@@ -827,7 +859,12 @@ def complete_direct_media_upload(
             detail="Upload did not arrive correctly. Try again.",
         ) from error
 
-    completed = upload_ledger.set_status(reservation.id, user.id, "complete")
+    if dimensions is not None:
+        completed = upload_ledger.complete_social_photo(
+            reservation.id, user.id, width=dimensions[0], height=dimensions[1],
+        )
+    else:
+        completed = upload_ledger.set_status(reservation.id, user.id, "complete")
     return _reservation_attachment(completed or reservation)
 
 
@@ -1040,6 +1077,7 @@ def _reservation_attachment(
         fallback_url=fallback_url,
         width=reservation.media_width,
         height=reservation.media_height,
+        dimensions_verified=(reservation.media_width is not None and reservation.media_height is not None),
     )
 
 
@@ -1096,7 +1134,7 @@ def create_post(
         raise HTTPException(status_code=400, detail=str(error)) from error
 
     media = [
-        item
+        item.model_copy(update={"dimensions_verified": False})
         for item in payload.media
         if item.media_type in {"photo", "video"}
     ][:MAX_MEDIA_PER_POST]
@@ -1104,13 +1142,23 @@ def create_post(
         raise HTTPException(status_code=400, detail="Duplicate media is not allowed.")
     if isinstance(configured_media_storage(), R2MediaStorage) and media:
         try:
-            upload_ledger.assert_completed_media(
+            completed_uploads = upload_ledger.assert_completed_media(
                 user.id,
                 [
                     (item.id, item.media_type, item.url, item.thumbnail_url)
                     for item in media
                 ],
             )
+            # Older clients may omit dimensions or return thumbnail sizes.
+            # Persist the trusted upload result, not that transient client copy.
+            media = [
+                item.model_copy(update={
+                    "width": reservation.media_width if reservation.media_width is not None else item.width,
+                    "height": reservation.media_height if reservation.media_height is not None else item.height,
+                    "dimensions_verified": (reservation.media_width is not None and reservation.media_height is not None),
+                })
+                for item, reservation in zip(media, completed_uploads, strict=True)
+            ]
         except ValueError as error:
             raise HTTPException(status_code=400, detail=str(error)) from error
     post = SocialPost(
