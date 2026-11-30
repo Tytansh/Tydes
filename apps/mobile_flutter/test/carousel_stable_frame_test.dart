@@ -207,8 +207,8 @@ void main() {
       expect(
         tester
             .widget<SocialPostMediaFrame>(find.byType(SocialPostMediaFrame))
-            .awaitingDimensions,
-        isFalse,
+            .naturalAspectRatio,
+        4 / 5,
       );
       for (final index in [1, 2, 0]) {
         await _advance(tester, index);

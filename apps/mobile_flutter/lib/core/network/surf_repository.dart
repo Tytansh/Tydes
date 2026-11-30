@@ -14,6 +14,7 @@ import 'basic_forecast_models.dart';
 import 'detailed_forecast_models.dart';
 import 'public_preview_models.dart';
 import 'social_feed_page.dart';
+import 'social_media_geometry.dart';
 import 'demo_persistence.dart';
 import 'demo_seed.dart';
 
@@ -138,6 +139,20 @@ class SurfRepository {
   final bool Function(String token)? _isVerificationRequired;
   String? _confirmedMeToken;
   UserProfile? _confirmedMe;
+  late final _socialMediaGeometry = SocialMediaGeometryResolver(
+    _dio,
+    loadSessionToken: _demoPersistence.loadAccessToken,
+  );
+
+  String? _responseAuthorization(RequestOptions request) {
+    for (final header in request.headers.entries) {
+      if (header.key.toLowerCase() == 'authorization' &&
+          header.value is String) {
+        return header.value as String;
+      }
+    }
+    return null;
+  }
 
   Future<List<PublicMapSpotPreview>> fetchPublicSpots() async {
     final response = await _dio.get<List<dynamic>>('/public/spots');
@@ -391,6 +406,7 @@ class SurfRepository {
   }
 
   Future<UserProfile> logout() async {
+    _socialMediaGeometry.clear();
     final token = await _demoPersistence.loadAccessToken();
     if (token == null) return DemoSeed.me;
     try {
@@ -418,6 +434,7 @@ class SurfRepository {
       );
       final profile = UserProfile.fromJson(response.data!);
       await _demoPersistence.clearAccessTokenIfMatches(token);
+      _socialMediaGeometry.clear();
       return profile;
     } on DioException {
       throw StateError(
@@ -919,9 +936,14 @@ class SurfRepository {
   Future<List<SocialPostModel>> fetchSocialPosts() async {
     try {
       final response = await _dio.get<List<dynamic>>('/social/posts');
-      final posts = response.data!
-          .map((item) => SocialPostModel.fromJson(item as Map<String, dynamic>))
+      final rows = response.data!
+          .map((item) => Map<String, dynamic>.from(item as Map))
           .toList();
+      await _socialMediaGeometry.hydrate(
+        rows,
+        requestAuthorization: _responseAuthorization(response.requestOptions),
+      );
+      final posts = rows.map(SocialPostModel.fromJson).toList();
       DemoSeed.posts
         ..clear()
         ..addAll(posts);
@@ -941,14 +963,32 @@ class SurfRepository {
       '/social/feed',
       queryParameters: {'limit': limit, 'cursor': ?cursor},
     );
-    return SocialFeedPage.fromJson(response.data!);
+    final data = response.data!;
+    final items = (data['items'] as List)
+        .map((item) => Map<String, dynamic>.from(item as Map))
+        .toList();
+    final posts = items
+        .map((item) => Map<String, dynamic>.from(item['post'] as Map))
+        .toList();
+    await _socialMediaGeometry.hydrate(
+      posts,
+      requestAuthorization: _responseAuthorization(response.requestOptions),
+    );
+    for (var index = 0; index < items.length; index++) {
+      items[index]['post'] = posts[index];
+    }
+    return SocialFeedPage.fromJson({...data, 'items': items});
   }
 
   Future<SocialPostModel> fetchSocialPost(String id) async {
     final response = await _dio.get<Map<String, dynamic>>(
       '/social/posts/${Uri.encodeComponent(id)}',
     );
-    return SocialPostModel.fromJson(response.data!);
+    final post = Map<String, dynamic>.from(response.data!);
+    await _socialMediaGeometry.hydrate([
+      post,
+    ], requestAuthorization: _responseAuthorization(response.requestOptions));
+    return SocialPostModel.fromJson(post);
   }
 
   Future<List<SocialPostModel>> fetchMapEvents() async {

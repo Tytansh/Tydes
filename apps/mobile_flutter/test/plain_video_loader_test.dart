@@ -297,7 +297,7 @@ void main() {
     for (final naturalSize in [const Size(1600, 900), const Size(900, 1600)]) {
       for (final knownSize in [true, false]) {
         testWidgets(
-          'event and regular posts share natural $naturalSize sizing, known=$knownSize at $width',
+          'event and regular posts keep one $naturalSize loading stage, known=$knownSize at $width',
           (tester) async {
             Size? regularFrame;
             Size? regularLoadingFrame;
@@ -351,7 +351,18 @@ void main() {
                 reason:
                     'Events must use the same initial frame as regular posts.',
               );
-              if (!knownSize) expect(loadingFrame.height, 120);
+              if (!knownSize) {
+                expect(
+                  loadingFrame.height,
+                  closeTo(
+                    (loadingFrame.width / (4 / 5)).clamp(
+                      0.0,
+                      width < 600 ? 736.0 : 650.0,
+                    ),
+                    .00001,
+                  ),
+                );
+              }
               _expectPlainSpinner(tester);
               videos.initialize(videos.streams.keys.last, size: naturalSize);
               for (var frame = 0; frame < 8; frame++) {
@@ -371,10 +382,15 @@ void main() {
                       find.byType(SocialPostMediaFrame),
                     )
                     .naturalAspectRatio,
-                closeTo(naturalSize.aspectRatio, .00001),
+                closeTo(knownSize ? naturalSize.aspectRatio : 4 / 5, .00001),
               );
-              if (knownSize) expect(decodedFrame, loadingFrame);
-              if (naturalSize.width > naturalSize.height) {
+              expect(
+                decodedFrame,
+                loadingFrame,
+                reason:
+                    'Resolving dimensions must never resize the mounted loading stage.',
+              );
+              if (knownSize && naturalSize.width > naturalSize.height) {
                 expect(
                   decodedFrame.width / decodedFrame.height,
                   closeTo(16 / 9, .00001),
@@ -401,12 +417,8 @@ void main() {
                 child: postFeed,
                 providerOverrides: overrides,
               );
-              expect(
-                tester.getSize(find.byType(PageView)),
-                decodedFrame,
-                reason:
-                    'Lazy remount should retain measured dimensions, not a guessed event ratio.',
-              );
+              final remountedFrame = tester.getSize(find.byType(PageView));
+              if (knownSize) expect(remountedFrame, decodedFrame);
               expect(
                 tester
                     .widget<SocialPostMediaFrame>(
@@ -414,6 +426,18 @@ void main() {
                     )
                     .naturalAspectRatio,
                 closeTo(naturalSize.aspectRatio, .00001),
+              );
+              expect(
+                remountedFrame.height,
+                closeTo(
+                  (remountedFrame.width / naturalSize.aspectRatio).clamp(
+                    0.0,
+                    width < 600 ? 736.0 : 650.0,
+                  ),
+                  .00001,
+                ),
+                reason:
+                    'Remounts can reserve the measured natural dimensions before loading starts.',
               );
               expect(tester.takeException(), isNull);
               await tester.pumpWidget(const SizedBox.shrink());
@@ -423,41 +447,83 @@ void main() {
       }
     }
 
-    testWidgets('corrected single-video dimensions survive remount at $width', (
+    testWidgets(
+      'stale single-video metadata never resizes the mounted row at $width',
+      (tester) async {
+        final attachment = SocialMediaAttachmentModel.fromJson({
+          'id': 'ordinary-video-with-old-metadata',
+          'media_type': 'video',
+          'url': 'https://video.example.invalid/ordinary.mp4',
+          'thumbnail_url': '',
+          'width': 1600,
+          'height': 900,
+        });
+        Widget carousel() => TydesDesktopPostWidth(
+          child: SocialPostMediaCarousel(media: [attachment]),
+        );
+        await _pumpPlayer(tester, width: width, child: carousel());
+        final loadingFrame = tester.getSize(find.byType(PageView));
+        videos.initialize(0, size: const Size(900, 1600));
+        for (var frame = 0; frame < 8; frame++) {
+          await tester.pump(const Duration(milliseconds: 20));
+        }
+        final decodedFrame = tester.getSize(find.byType(PageView));
+        expect(
+          tester
+              .widget<SocialPostMediaFrame>(find.byType(SocialPostMediaFrame))
+              .naturalAspectRatio,
+          closeTo(16 / 9, .00001),
+        );
+        expect(decodedFrame, loadingFrame);
+        await tester.pumpWidget(const SizedBox.shrink());
+        await _pumpPlayer(tester, width: width, child: carousel());
+        expect(
+          tester
+              .widget<SocialPostMediaFrame>(find.byType(SocialPostMediaFrame))
+              .naturalAspectRatio,
+          closeTo(9 / 16, .00001),
+        );
+        expect(tester.getSize(find.byType(PageView)), isNot(decodedFrame));
+        expect(tester.takeException(), isNull);
+        await tester.pumpWidget(const SizedBox.shrink());
+      },
+    );
+
+    testWidgets('verified dimensions override stale decoded cache at $width', (
       tester,
     ) async {
-      final attachment = SocialMediaAttachmentModel.fromJson({
-        'id': 'ordinary-video-with-old-metadata',
-        'media_type': 'video',
-        'url': 'https://video.example.invalid/ordinary.mp4',
-        'thumbnail_url': '',
-        'width': 1600,
-        'height': 900,
-      });
-      Widget carousel() => TydesDesktopPostWidth(
-        child: SocialPostMediaCarousel(media: [attachment]),
+      SocialMediaAttachmentModel attachment({bool verified = false}) =>
+          SocialMediaAttachmentModel.fromJson({
+            'id': 'verified-size',
+            'media_type': 'video',
+            'url': 'https://video.example.invalid/verified-size.mp4',
+            'thumbnail_url': '',
+            'width': 1600,
+            'height': 900,
+            'dimensions_verified': verified,
+          });
+      Widget carousel({bool verified = false}) => TydesDesktopPostWidth(
+        child: SocialPostMediaCarousel(media: [attachment(verified: verified)]),
       );
       await _pumpPlayer(tester, width: width, child: carousel());
       videos.initialize(0, size: const Size(900, 1600));
       for (var frame = 0; frame < 8; frame++) {
         await tester.pump(const Duration(milliseconds: 20));
       }
-      final decodedFrame = tester.getSize(find.byType(PageView));
-      expect(
-        tester
-            .widget<SocialPostMediaFrame>(find.byType(SocialPostMediaFrame))
-            .naturalAspectRatio,
-        closeTo(9 / 16, .00001),
-      );
       await tester.pumpWidget(const SizedBox.shrink());
-      await _pumpPlayer(tester, width: width, child: carousel());
-      expect(tester.getSize(find.byType(PageView)), decodedFrame);
+      await _pumpPlayer(tester, width: width, child: carousel(verified: true));
+      final initialFrame = tester.getSize(find.byType(PageView));
       expect(
         tester
             .widget<SocialPostMediaFrame>(find.byType(SocialPostMediaFrame))
             .naturalAspectRatio,
-        closeTo(9 / 16, .00001),
+        closeTo(16 / 9, .00001),
       );
+      videos.initialize(1, size: const Size(900, 1600));
+      for (var frame = 0; frame < 8; frame++) {
+        await tester.pump(const Duration(milliseconds: 20));
+        expect(tester.getSize(find.byType(PageView)), initialFrame);
+      }
       expect(tester.takeException(), isNull);
       await tester.pumpWidget(const SizedBox.shrink());
     });

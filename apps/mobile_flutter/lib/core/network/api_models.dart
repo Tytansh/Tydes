@@ -977,6 +977,7 @@ class SocialMediaAttachmentModel {
     required this.width,
     required this.height,
     required this.altText,
+    this.dimensionsVerified = false,
   });
 
   final String id;
@@ -987,6 +988,7 @@ class SocialMediaAttachmentModel {
   final int? width;
   final int? height;
   final String? altText;
+  final bool dimensionsVerified;
 
   Map<String, dynamic> toJson() => {
     'id': id,
@@ -997,6 +999,7 @@ class SocialMediaAttachmentModel {
     'width': width,
     'height': height,
     'alt_text': altText,
+    'dimensions_verified': dimensionsVerified,
   };
 
   factory SocialMediaAttachmentModel.fromJson(Map<String, dynamic> json) =>
@@ -1009,6 +1012,7 @@ class SocialMediaAttachmentModel {
         width: json['width'] as int?,
         height: json['height'] as int?,
         altText: json['alt_text'] as String?,
+        dimensionsVerified: json['dimensions_verified'] == true,
       );
 }
 

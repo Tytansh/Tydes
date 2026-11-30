@@ -160,8 +160,9 @@ void _imageBytes(Size size) {
 }
 
 SocialMediaAttachmentModel _attachment(
-  String type,
-) => SocialMediaAttachmentModel.fromJson({
+  String type, {
+  Size? dimensions,
+}) => SocialMediaAttachmentModel.fromJson({
   'id': 'whole-frame-$type',
   'media_type': type,
   'url':
@@ -169,6 +170,8 @@ SocialMediaAttachmentModel _attachment(
   'thumbnail_url': type == 'video'
       ? 'https://media.example.invalid/poster.png'
       : '',
+  if (dimensions != null) 'width': dimensions.width.toInt(),
+  if (dimensions != null) 'height': dimensions.height.toInt(),
 });
 
 Future<void> _show(
@@ -246,7 +249,11 @@ void _expectUncropped(Size source, Size stage) {
   }
 }
 
-void _expectImageFit(WidgetTester tester, Size source) {
+void _expectImageFit(
+  WidgetTester tester,
+  Size source, {
+  double? reservedRatio,
+}) {
   final image = find.byWidgetPredicate(
     (widget) => widget is Image && widget.image is NetworkImage,
   );
@@ -263,7 +270,7 @@ void _expectImageFit(WidgetTester tester, Size source) {
   expect(Size(decoded!.width.toDouble(), decoded.height.toDouble()), source);
   final stage = tester.getSize(find.byType(PageView));
   if (tester.view.physicalSize.width < 600) {
-    final ratio = source.aspectRatio;
+    final ratio = reservedRatio ?? source.aspectRatio;
     expect(
       stage.height,
       closeTo((stage.width / ratio).clamp(0.0, 900.0), .00001),
@@ -272,7 +279,10 @@ void _expectImageFit(WidgetTester tester, Size source) {
     expect(stage.width, 636);
     expect(
       stage.height,
-      closeTo((stage.width / source.aspectRatio).clamp(0.0, 650.0), .00001),
+      closeTo(
+        (stage.width / (reservedRatio ?? source.aspectRatio)).clamp(0.0, 650.0),
+        .00001,
+      ),
     );
   }
   expect(tester.getSize(image), stage);
@@ -281,6 +291,53 @@ void _expectImageFit(WidgetTester tester, Size source) {
 }
 
 void main() {
+  for (final width in [390.0, 1440.0]) {
+    for (final source in [const Size(80, 45), const Size(45, 80)]) {
+      _mediaTest('unknown photo $source keeps its loading bounds at $width', (
+        tester,
+        videos,
+      ) async {
+        _imageBytes(source);
+        final gate = _Images.responseGate = Completer<void>();
+        await _show(tester, width: width, type: 'photo');
+        final initialFrame = tester.getRect(find.byType(PageView));
+        await tester.pump(const Duration(seconds: 2));
+        expect(tester.getRect(find.byType(PageView)), initialFrame);
+        gate.complete();
+        await _imageReady(tester);
+        expect(tester.getRect(find.byType(PageView)), initialFrame);
+        _expectImageFit(tester, source, reservedRatio: 4 / 5);
+        expect(_Images.requests, 1);
+        expect(videos.streams, isEmpty);
+        expect(tester.takeException(), isNull);
+      });
+
+      _mediaTest('unknown video $source keeps its loading bounds at $width', (
+        tester,
+        videos,
+      ) async {
+        videos.initializeImmediately = false;
+        videos.sourceSize = source;
+        await _show(tester, width: width, type: 'video');
+        final initialFrame = tester.getRect(find.byType(PageView));
+        await tester.pump(const Duration(seconds: 2));
+        expect(tester.getRect(find.byType(PageView)), initialFrame);
+        videos.initialize(0);
+        for (var frame = 0; frame < 8; frame++) {
+          await tester.pump(const Duration(milliseconds: 20));
+          expect(tester.getRect(find.byType(PageView)), initialFrame);
+        }
+        expect(find.byType(VideoPlayer), findsOneWidget);
+        _expectUncropped(source, initialFrame.size);
+        _expectBlackAncestor(find.byType(VideoPlayer));
+        expect(videos.streams, hasLength(1));
+        expect(videos.playing, {0});
+        expect(videos.volumes[0], 0);
+        expect(tester.takeException(), isNull);
+      });
+    }
+  }
+
   for (final shape in [
     ('landscape', const Size(80, 45)),
     ('portrait', const Size(45, 80)),
@@ -293,8 +350,15 @@ void main() {
         videos,
       ) async {
         _imageBytes(shape.$2);
-        await _show(tester, width: width, type: 'photo');
+        await _show(
+          tester,
+          width: width,
+          type: 'photo',
+          media: [_attachment('photo', dimensions: shape.$2)],
+        );
+        final loadingFrame = tester.getSize(find.byType(PageView));
         await _imageReady(tester);
+        expect(tester.getSize(find.byType(PageView)), loadingFrame);
         _expectImageFit(tester, shape.$2);
         expect(
           _Images.requests,
@@ -311,7 +375,13 @@ void main() {
       ) async {
         _imageBytes(shape.$2);
         videos.sourceSize = shape.$2;
-        await _show(tester, width: width, type: 'video');
+        await _show(
+          tester,
+          width: width,
+          type: 'video',
+          media: [_attachment('video', dimensions: shape.$2)],
+        );
+        final loadingFrame = tester.getSize(find.byType(PageView));
         for (var frame = 0; frame < 6; frame++) {
           await tester.pump(const Duration(milliseconds: 20));
         }
@@ -324,6 +394,7 @@ void main() {
         final controller = tester.widget<VideoPlayer>(player).controller;
         expect(controller.value.size, shape.$2);
         final stage = tester.getSize(find.byType(PageView));
+        expect(stage, loadingFrame);
         if (width < 600) {
           expect(
             stage.height,
@@ -380,13 +451,13 @@ void main() {
   }
 
   _mediaTest(
-    'legacy video stays compact until it can appear at the correct size',
+    'legacy video keeps its original loading stage when dimensions arrive',
     (tester, videos) async {
       videos.initializeImmediately = false;
       _imageBytes(const Size(80, 45));
       await _show(tester, width: 390, height: 932, type: 'video');
       final originalState = tester.state(find.byType(AutoplayVideoPlayer));
-      expect(tester.getSize(find.byType(PageView)), const Size(346, 120));
+      expect(tester.getSize(find.byType(PageView)), const Size(346, 432.5));
       expect(find.byType(VideoPlayer), findsNothing);
       expect(
         tester
@@ -396,13 +467,13 @@ void main() {
       );
       expect(videos.streams, hasLength(1));
       await tester.pump(const Duration(seconds: 2));
-      expect(tester.getSize(find.byType(PageView)), const Size(346, 120));
+      expect(tester.getSize(find.byType(PageView)), const Size(346, 432.5));
       videos.sourceSize = const Size(1920, 1080);
       videos.initialize(0);
       for (var frame = 0; frame < 6; frame++) {
         await tester.pump(const Duration(milliseconds: 20));
       }
-      expect(tester.getSize(find.byType(PageView)), const Size(346, 194.625));
+      expect(tester.getSize(find.byType(PageView)), const Size(346, 432.5));
       expect(
         tester.state(find.byType(AutoplayVideoPlayer)),
         same(originalState),
@@ -418,16 +489,16 @@ void main() {
     },
   );
 
-  _mediaTest('legacy photo first appears in its resolved natural frame', (
+  _mediaTest('legacy photo never enlarges its loading stage after decoding', (
     tester,
     videos,
   ) async {
     _imageBytes(const Size(80, 45));
     final gate = _Images.responseGate = Completer<void>();
     await _show(tester, width: 390, height: 932, type: 'photo');
-    expect(tester.getSize(find.byType(PageView)), const Size(346, 120));
+    expect(tester.getSize(find.byType(PageView)), const Size(346, 432.5));
     await tester.pump(const Duration(seconds: 2));
-    expect(tester.getSize(find.byType(PageView)), const Size(346, 120));
+    expect(tester.getSize(find.byType(PageView)), const Size(346, 432.5));
     gate.complete();
     await tester.runAsync(
       () async => Future<void>.delayed(const Duration(milliseconds: 30)),
@@ -438,10 +509,10 @@ void main() {
           .widgetList<RawImage>(find.byType(RawImage))
           .where((image) => image.image != null);
       if (visibleImages.isNotEmpty) {
-        expect(tester.getSize(find.byType(PageView)), const Size(346, 194.625));
+        expect(tester.getSize(find.byType(PageView)), const Size(346, 432.5));
       }
     }
-    _expectImageFit(tester, const Size(80, 45));
+    _expectImageFit(tester, const Size(80, 45), reservedRatio: 4 / 5);
     expect(_Images.requests, 1);
     expect(videos.streams, isEmpty);
   });
@@ -504,7 +575,7 @@ void main() {
     for (var frame = 0; frame < 6; frame++) {
       await tester.pump(const Duration(milliseconds: 20));
     }
-    expect(tester.getSize(find.byType(PageView)), const Size(346, 194.625));
+    expect(tester.getSize(find.byType(PageView)), const Size(346, 432.5));
     await tester.pumpWidget(const SizedBox.shrink());
     await tester.pump();
     videos.initializeImmediately = false;
@@ -542,7 +613,7 @@ void main() {
         }),
       ],
     );
-    expect(tester.getSize(find.byType(PageView)), const Size(346, 120));
+    expect(tester.getSize(find.byType(PageView)), const Size(346, 432.5));
     expect(find.byType(VideoPlayer), findsNothing);
   });
 
@@ -603,13 +674,13 @@ void main() {
   });
 
   _mediaTest(
-    'desktop legacy video waits for dimensions without replacing playback',
+    'desktop legacy video keeps the loading frame without replacing playback',
     (tester, videos) async {
       videos.initializeImmediately = false;
       _imageBytes(const Size(80, 45));
       await _show(tester, width: 1400, type: 'video');
       final originalState = tester.state(find.byType(AutoplayVideoPlayer));
-      expect(tester.getSize(find.byType(PageView)), const Size(636, 120));
+      expect(tester.getSize(find.byType(PageView)), const Size(636, 650));
       expect(find.byType(VideoPlayer), findsNothing);
       expect(
         tester
@@ -623,7 +694,7 @@ void main() {
       for (var frame = 0; frame < 6; frame++) {
         await tester.pump(const Duration(milliseconds: 20));
       }
-      expect(tester.getSize(find.byType(PageView)), const Size(636, 357.75));
+      expect(tester.getSize(find.byType(PageView)), const Size(636, 650));
       expect(
         tester.state(find.byType(AutoplayVideoPlayer)),
         same(originalState),
@@ -633,14 +704,14 @@ void main() {
     },
   );
 
-  _mediaTest('desktop photo only appears in its decoded natural frame', (
+  _mediaTest('desktop photo keeps its loading frame after decoding', (
     tester,
     videos,
   ) async {
     _imageBytes(const Size(80, 45));
     final gate = _Images.responseGate = Completer<void>();
     await _show(tester, width: 1400, type: 'photo');
-    expect(tester.getSize(find.byType(PageView)), const Size(636, 120));
+    expect(tester.getSize(find.byType(PageView)), const Size(636, 650));
     gate.complete();
     await tester.runAsync(
       () async => Future<void>.delayed(const Duration(milliseconds: 30)),
@@ -651,10 +722,10 @@ void main() {
           .widgetList<RawImage>(find.byType(RawImage))
           .where((image) => image.image != null);
       if (visibleImages.isNotEmpty) {
-        expect(tester.getSize(find.byType(PageView)), const Size(636, 357.75));
+        expect(tester.getSize(find.byType(PageView)), const Size(636, 650));
       }
     }
-    _expectImageFit(tester, const Size(80, 45));
+    _expectImageFit(tester, const Size(80, 45), reservedRatio: 4 / 5);
     expect(_Images.requests, 1);
     expect(videos.streams, isEmpty);
   });
@@ -705,7 +776,7 @@ void main() {
       for (var frame = 0; frame < 6; frame++) {
         await tester.pump(const Duration(milliseconds: 20));
       }
-      expect(tester.getSize(find.byType(PageView)), const Size(636, 357.75));
+      expect(tester.getSize(find.byType(PageView)), const Size(636, 650));
       await tester.pumpWidget(const SizedBox.shrink());
       await tester.pump();
       videos.initializeImmediately = false;

@@ -530,14 +530,12 @@ class SocialPostMediaFrame extends StatelessWidget {
     super.key,
     required this.child,
     this.naturalAspectRatio,
-    this.awaitingDimensions = false,
   });
 
   static const maxHeight = 650.0;
 
   final Widget child;
   final double? naturalAspectRatio;
-  final bool awaitingDimensions;
 
   @override
   Widget build(BuildContext context) {
@@ -545,6 +543,9 @@ class SocialPostMediaFrame extends StatelessWidget {
     return LayoutBuilder(
       builder: (context, constraints) {
         final ratio = naturalAspectRatio;
+        // The repository resolves legacy dimensions before returning posts.
+        // If an original is unavailable, reserve a stable letterboxed stage;
+        // a compact guessed loader must never grow when decoding completes.
         final mediaRatio = ratio != null && ratio.isFinite && ratio > 0
             ? ratio
             : 1.0;
@@ -563,21 +564,13 @@ class SocialPostMediaFrame extends StatelessWidget {
               ? constraints.maxHeight.clamp(0.0, phoneHeightLimit)
               : phoneHeightLimit;
           width = constraints.maxWidth;
-          // Legacy uploads have no dimensions. Do not paint guessed square
-          // media and then shrink it when playback/image decoding reports size.
-          height = (awaitingDimensions ? 120.0 : width / mediaRatio).clamp(
-            0.0,
-            boundedHeight,
-          );
+          height = (width / mediaRatio).clamp(0.0, boundedHeight);
         } else {
           final heightLimit = constraints.hasBoundedHeight
               ? constraints.maxHeight.clamp(0.0, maxHeight)
               : maxHeight;
           width = constraints.maxWidth;
-          height = (awaitingDimensions ? 120.0 : width / mediaRatio).clamp(
-            0.0,
-            heightLimit,
-          );
+          height = (width / mediaRatio).clamp(0.0, heightLimit);
         }
         return Align(
           alignment: Alignment.topCenter,
@@ -2675,6 +2668,9 @@ class _SocialPostMediaCarouselState extends State<SocialPostMediaCarousel> {
   bool _zooming = false;
   final Map<String, Size> _naturalSizes = {};
   final Map<String, Size> _pendingSizes = {};
+  // Choose geometry once per mounted source, before the first loading frame.
+  // Decoder callbacks may improve the next mount's cache, never move this row.
+  final Map<String, double> _frameRatios = {};
   bool _sizeUpdateQueued = false;
 
   String _sourceKey(SocialMediaAttachmentModel item) =>
@@ -2682,6 +2678,15 @@ class _SocialPostMediaCarouselState extends State<SocialPostMediaCarousel> {
 
   Size? _naturalSize(SocialMediaAttachmentModel item) {
     final key = _sourceKey(item);
+    final width = item.width;
+    final height = item.height;
+    if (item.dimensionsVerified &&
+        width != null &&
+        height != null &&
+        width > 0 &&
+        height > 0) {
+      return Size(width.toDouble(), height.toDouble());
+    }
     final decoded = _naturalSizes[key];
     if (decoded != null) return decoded;
     // Playback's measured dimensions are more reliable than stale upload
@@ -2691,8 +2696,6 @@ class _SocialPostMediaCarouselState extends State<SocialPostMediaCarousel> {
       SocialPostMediaCarousel._sizeCache[key] = cached;
       return cached;
     }
-    final width = item.width;
-    final height = item.height;
     if (width == null || height == null || width <= 0 || height <= 0) {
       return null;
     }
@@ -2833,13 +2836,20 @@ class _SocialPostMediaCarouselState extends State<SocialPostMediaCarousel> {
     final selected = media[_pageIndex];
     final selectedSize = _naturalSize(selected);
     final multiple = media.length > 1;
+    final frameRatio = multiple
+        ? 4 / 5
+        : _frameRatios.putIfAbsent(
+            _sourceKey(selected),
+            () => selectedSize?.aspectRatio ?? 4 / 5,
+          );
+    final sources = media.map(_sourceKey).toSet();
+    _frameRatios.removeWhere((key, _) => !sources.contains(key));
 
     return SocialPostMediaFrame(
       // Reserve one stage for the whole carousel, including legacy attachments
       // whose dimensions arrive later. Changing slides must not move the feed.
       // Each photo/video remains contained against the black background below.
-      naturalAspectRatio: multiple ? 4 / 5 : selectedSize?.aspectRatio,
-      awaitingDimensions: !multiple && selectedSize == null,
+      naturalAspectRatio: frameRatio,
       child: ClipRRect(
         borderRadius: BorderRadius.circular(phone ? 0 : widget.borderRadius),
         child: ColoredBox(
