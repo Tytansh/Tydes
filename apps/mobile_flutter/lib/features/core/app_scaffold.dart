@@ -130,8 +130,14 @@ class _AppScaffoldState extends ConsumerState<AppScaffold>
 
         final phone = constraints.maxWidth < 600;
         final floatingFeed = phone && tab == 0;
+        final enlargedLabels = MediaQuery.textScalerOf(context).scale(12) > 12;
+        // Very narrow phones can wrap enlarged labels onto multiple lines.
+        final phoneNavigationHeight =
+            constraints.maxWidth < 360 && enlargedLabels ? 104.0 : 80.0;
         final navigation = NavigationBar(
-          height: phone ? 56 : null,
+          // Leave room for both the indicator and the full label, including
+          // larger accessibility text. SafeArea adds the home inset separately.
+          height: phone ? phoneNavigationHeight : null,
           backgroundColor: phone ? Colors.transparent : null,
           surfaceTintColor: phone ? Colors.transparent : null,
           elevation: phone ? 0 : null,

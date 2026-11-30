@@ -123,11 +123,11 @@ void main() {
         );
       }
       expect(tester.getSize(find.byType(AppBar)).height, 44);
-      expect(tester.getSize(find.byType(NavigationBar)).height, 90);
+      expect(tester.getSize(find.byType(NavigationBar)).height, 114);
       final tintRects = _tints.evaluate().map(
         (element) => tester.getRect(find.byWidget(element.widget)),
       );
-      expect(tintRects.every((rect) => rect.height <= 90), isTrue);
+      expect(tintRects.every((rect) => rect.height <= 114), isTrue);
       expect(tester.takeException(), isNull);
     });
   }
@@ -144,7 +144,7 @@ void main() {
     expect(viewport.top, 59);
     expect(viewport.bottom, 932);
     expect(chrome.viewportHeight, 873);
-    expect(chrome.insets, const EdgeInsets.only(top: 44, bottom: 90));
+    expect(chrome.insets, const EdgeInsets.only(top: 44, bottom: 114));
     expect(tester.getTopLeft(find.byType(Card).first).dy, bar.bottom + 20);
     await tester.drag(find.byType(CustomScrollView), const Offset(0, -160));
     await tester.pumpAndSettle();
@@ -218,7 +218,7 @@ void main() {
           .first,
     );
     expect(scaffold.extendBody, isFalse);
-    expect(tester.getSize(find.byType(NavigationBar)).height, 90);
+    expect(tester.getSize(find.byType(NavigationBar)).height, 114);
     expect(tester.takeException(), isNull);
   });
 

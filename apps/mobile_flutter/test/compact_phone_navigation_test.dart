@@ -1,4 +1,5 @@
 import 'package:flutter/material.dart';
+import 'package:flutter/rendering.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:mobile_flutter/app/router.dart';
@@ -66,62 +67,126 @@ Finder get _search => find.byWidgetPredicate(
       widget is Semantics && widget.properties.label == 'Search surfers',
 );
 
+void _expectNavigationLabelsFit(
+  WidgetTester tester, {
+  required double bottomInset,
+  required double minimumBottomGap,
+}) {
+  final navigation = find.byType(NavigationBar);
+  final navigationRect = tester.getRect(navigation);
+  final contentBottom = navigationRect.bottom - bottomInset;
+  for (final label in ['Feed', 'Spots', 'Travel', 'Alerts', 'Profile']) {
+    final text = find.descendant(of: navigation, matching: find.text(label));
+    expect(text, findsOneWidget);
+    final paragraph = tester.renderObject<RenderParagraph>(text);
+    expect(paragraph.didExceedMaxLines, isFalse, reason: label);
+    final boxes = paragraph.getBoxesForSelection(
+      TextSelection(baseOffset: 0, extentOffset: label.length),
+    );
+    expect(boxes, isNotEmpty, reason: label);
+    for (final box in boxes) {
+      final glyphRect = box.toRect();
+      final glyphTopLeft = paragraph.localToGlobal(glyphRect.topLeft);
+      final glyphBottomRight = paragraph.localToGlobal(glyphRect.bottomRight);
+      expect(
+        glyphTopLeft.dy,
+        greaterThanOrEqualTo(navigationRect.top),
+        reason: '$label must not be clipped above the navigation content.',
+      );
+      expect(
+        glyphBottomRight.dy,
+        lessThanOrEqualTo(contentBottom - minimumBottomGap),
+        reason: '$label must remain above the home-indicator safe area.',
+      );
+      expect(
+        glyphTopLeft.dx,
+        greaterThanOrEqualTo(navigationRect.left),
+        reason: '$label must not be clipped at the left edge.',
+      );
+      expect(
+        glyphBottomRight.dx,
+        lessThanOrEqualTo(navigationRect.right),
+        reason: '$label must not be clipped at the right edge.',
+      );
+    }
+  }
+  for (final indicator
+      in find
+          .descendant(
+            of: navigation,
+            matching: find.byType(NavigationIndicator),
+          )
+          .evaluate()) {
+    final rect = tester.getRect(find.byWidget(indicator.widget));
+    expect(
+      rect.top,
+      greaterThanOrEqualTo(navigationRect.top),
+      reason: 'The destination indicator must not be clipped above the bar.',
+    );
+    expect(
+      rect.bottom,
+      lessThanOrEqualTo(contentBottom),
+      reason: 'The destination indicator must stay above the home indicator.',
+    );
+  }
+}
+
 void main() {
   for (final width in [320.0, 390.0, 430.0, 600.0, 800.0]) {
-    testWidgets('phone bars compact without changing wider layouts at $width', (
-      tester,
-    ) async {
-      await _show(tester, width: width);
-      final phone = width < 600;
-      final appBar = tester.widget<AppBar>(find.byType(AppBar));
-      final navigation = tester.widget<NavigationBar>(
-        find.byType(NavigationBar),
-      );
-      expect(appBar.preferredSize.height, phone ? 44 : 56);
-      expect(
-        tester.getSize(find.byType(NavigationBar)).height,
-        phone ? 56 : 80,
-      );
-      expect(navigation.destinations, hasLength(5));
-      expect(
-        tester.getSize(_search).height,
-        phone ? greaterThanOrEqualTo(44) : 42,
-      );
-      final pill = find.descendant(
-        of: _search,
-        matching: find.byWidgetPredicate(
-          (widget) =>
-              widget is Container &&
-              widget.constraints?.maxHeight == (phone ? 34 : 42),
-        ),
-      );
-      expect(pill, findsOneWidget);
-      for (final tooltip in ['Messages', 'Notifications']) {
-        final button = find.ancestor(
-          of: find.byTooltip(tooltip),
-          matching: find.byType(IconButton),
+    testWidgets(
+      'phone bars leave label room without changing wider layouts at $width',
+      (tester) async {
+        await _show(tester, width: width);
+        final phone = width < 600;
+        final appBar = tester.widget<AppBar>(find.byType(AppBar));
+        final navigation = tester.widget<NavigationBar>(
+          find.byType(NavigationBar),
         );
-        expect(button, findsOneWidget);
-        final hitBox = tester.getSize(button);
-        expect(hitBox.width, greaterThanOrEqualTo(44));
-        expect(hitBox.height, greaterThanOrEqualTo(44));
-      }
-      for (final destination in find.byType(NavigationDestination).evaluate()) {
-        final box = tester.getSize(find.byWidget(destination.widget));
-        expect(box.width, greaterThanOrEqualTo(44));
-        expect(box.height, greaterThanOrEqualTo(44));
-      }
-      if (phone) {
-        final postButton = find.descendant(
-          of: find.byType(AppBar),
-          matching: find.byType(FilledButton),
+        expect(appBar.preferredSize.height, phone ? 44 : 56);
+        expect(tester.getSize(find.byType(NavigationBar)).height, 80);
+        expect(navigation.height, phone ? 80 : null);
+        expect(navigation.destinations, hasLength(5));
+        expect(
+          tester.getSize(_search).height,
+          phone ? greaterThanOrEqualTo(44) : 42,
         );
-        expect(tester.getSize(postButton).height, greaterThanOrEqualTo(44));
-      }
-      expect(tester.takeException(), isNull);
-      await tester.pumpWidget(const SizedBox.shrink());
-      await tester.pump();
-    });
+        final pill = find.descendant(
+          of: _search,
+          matching: find.byWidgetPredicate(
+            (widget) =>
+                widget is Container &&
+                widget.constraints?.maxHeight == (phone ? 34 : 42),
+          ),
+        );
+        expect(pill, findsOneWidget);
+        for (final tooltip in ['Messages', 'Notifications']) {
+          final button = find.ancestor(
+            of: find.byTooltip(tooltip),
+            matching: find.byType(IconButton),
+          );
+          expect(button, findsOneWidget);
+          final hitBox = tester.getSize(button);
+          expect(hitBox.width, greaterThanOrEqualTo(44));
+          expect(hitBox.height, greaterThanOrEqualTo(44));
+        }
+        for (final destination
+            in find.byType(NavigationDestination).evaluate()) {
+          final box = tester.getSize(find.byWidget(destination.widget));
+          expect(box.width, greaterThanOrEqualTo(44));
+          expect(box.height, greaterThanOrEqualTo(44));
+        }
+        if (phone) {
+          final postButton = find.descendant(
+            of: find.byType(AppBar),
+            matching: find.byType(FilledButton),
+          );
+          expect(tester.getSize(postButton).height, greaterThanOrEqualTo(44));
+        }
+        expect(tester.takeException(), isNull);
+        await tester.pumpWidget(const SizedBox.shrink());
+        await tester.pump();
+      },
+    );
   }
 
   testWidgets('compact navigation keeps all five destinations working', (
@@ -154,9 +219,9 @@ void main() {
     final destination = tester.getRect(
       find.byType(NavigationDestination).first,
     );
-    expect(navigation.height, 56 + 34);
+    expect(navigation.height, 80 + 34);
     expect(navigation.bottom, 932);
-    expect(destination.height, 56);
+    expect(destination.height, 80);
     expect(destination.bottom, navigation.bottom - 34);
     expect(tester.takeException(), isNull);
     await tester.pumpWidget(const SizedBox.shrink());
@@ -173,4 +238,43 @@ void main() {
     await tester.pumpWidget(const SizedBox.shrink());
     await tester.pump();
   });
+
+  for (final width in [320.0, 390.0, 430.0]) {
+    for (final bottomInset in [0.0, 34.0]) {
+      for (final textScale in [1.0, 1.5, 2.0]) {
+        testWidgets(
+          'all phone labels fit at width $width, inset $bottomInset, scale $textScale',
+          (tester) async {
+            final container = await _show(
+              tester,
+              width: width,
+              bottomInset: bottomInset,
+              textScale: textScale,
+            );
+            final contentHeight = width < 360 && textScale > 1 ? 104 : 80;
+            expect(
+              tester.widget<NavigationBar>(find.byType(NavigationBar)).height,
+              contentHeight,
+            );
+            expect(
+              tester.getSize(find.byType(NavigationBar)).height,
+              contentHeight + bottomInset,
+            );
+            for (final selected in [0, 4]) {
+              container.read(currentTabProvider.notifier).state = selected;
+              await tester.pumpAndSettle();
+              _expectNavigationLabelsFit(
+                tester,
+                bottomInset: bottomInset,
+                minimumBottomGap: textScale == 1 ? 4 : 0,
+              );
+              expect(tester.takeException(), isNull);
+            }
+            await tester.pumpWidget(const SizedBox.shrink());
+            await tester.pump();
+          },
+        );
+      }
+    }
+  }
 }
