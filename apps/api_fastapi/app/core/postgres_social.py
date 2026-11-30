@@ -289,6 +289,30 @@ class PostgresSocialRepository:
             )
             return True
 
+    def list_unverified_single_media_sources(self, *, limit: int = 50) -> list[dict[str, Any]]:
+        """Metadata-only startup repair candidates, including followers posts."""
+        bounded_limit = min(max(limit, 1), 50)
+        with self._connect() as connection:
+            rows = connection.execute(
+                """SELECT id,user_id,jsonb_build_object(
+                    'id',payload #> '{media,0,id}',
+                    'media_type',payload #> '{media,0,media_type}',
+                    'url',payload #> '{media,0,url}',
+                    'thumbnail_url',payload #> '{media,0,thumbnail_url}',
+                    'width',payload #> '{media,0,width}',
+                    'height',payload #> '{media,0,height}',
+                    'dimensions_verified',COALESCE(payload #> '{media,0,dimensions_verified}','false'::jsonb)
+                ) AS media
+                FROM social_posts
+                WHERE CASE WHEN jsonb_typeof(payload->'media')='array'
+                    THEN jsonb_array_length(payload->'media') ELSE 0 END=1
+                    AND COALESCE(payload #>> '{media,0,dimensions_verified}','false')<>'true'
+                ORDER BY created_at DESC,id DESC LIMIT %s""",
+                (bounded_limit,),
+            ).fetchall()
+        return [{"id": row["id"], "user_id": row["user_id"],
+                 "media": _payload_dict(row["media"])} for row in rows]
+
     def list_event_chat_posts(self, user_id: str, limit: int = 200) -> list[SocialPost]:
         # Membership is the event ID itself; an empty room exists as soon as the
         # event exists. Do not derive the inbox from the latest 50 feed posts.

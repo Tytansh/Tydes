@@ -1,6 +1,106 @@
 from __future__ import annotations
 
+import time
+
 from app.core.media_storage import R2MediaStorage
+
+
+MP4_DIMENSION_MAX_METADATA_BYTES = 512 * 1024
+MP4_DIMENSION_MAX_TOP_LEVEL_BOXES = 32
+
+
+def mp4_display_dimensions(
+    storage: R2MediaStorage,
+    object_name: str,
+    object_size: int,
+) -> tuple[int, int] | None:
+    """Probe video-track geometry without downloading mdat/video samples.
+
+    Only small top-level box headers and one bounded moov atom are read. An
+    oversized or nonstandard movie stays unknown; no full-file fallback exists.
+    """
+    if object_size <= 0:
+        return None
+    offset = 0
+    deadline = time.monotonic() + 3.0
+    for _ in range(MP4_DIMENSION_MAX_TOP_LEVEL_BOXES):
+        if offset + 8 > object_size or time.monotonic() >= deadline:
+            break
+        header = storage.read_object_range(object_name, offset, min(object_size - 1, offset + 15))
+        parsed = _box_header(header, 0, object_size - offset)
+        if parsed is None:
+            return None
+        size, kind, header_size = parsed
+        if kind == b"moov":
+            if size > MP4_DIMENSION_MAX_METADATA_BYTES or time.monotonic() >= deadline:
+                return None
+            box = storage.read_object_range(object_name, offset, offset + size - 1)
+            if len(box) != size:
+                return None
+            return _dimensions_from_moov(box, header_size)
+        offset += size
+    return None
+
+
+def _child_boxes(data: bytes, start: int, end: int):
+    offset = start
+    for _ in range(64):
+        if offset + 8 > end:
+            return
+        parsed = _box_header(data, offset, end - offset)
+        if parsed is None:
+            return
+        size, kind, header_size = parsed
+        yield kind, offset + header_size, offset + size
+        offset += size
+
+
+def _dimensions_from_moov(data: bytes, header_size: int) -> tuple[int, int] | None:
+    for kind, start, end in _child_boxes(data, header_size, len(data)):
+        if kind != b"trak":
+            continue
+        tkhd = None
+        video_track = False
+        for track_kind, track_start, track_end in _child_boxes(data, start, end):
+            if track_kind == b"tkhd":
+                tkhd = data[track_start:track_end]
+            elif track_kind == b"mdia":
+                for media_kind, media_start, media_end in _child_boxes(data, track_start, track_end):
+                    if (media_kind == b"hdlr" and media_end - media_start >= 12
+                            and data[media_start + 8:media_start + 12] == b"vide"):
+                        video_track = True
+        if video_track and tkhd is not None:
+            dimensions = _dimensions_from_tkhd(tkhd)
+            if dimensions is not None:
+                return dimensions
+    return None
+
+
+def _dimensions_from_tkhd(data: bytes) -> tuple[int, int] | None:
+    if not data or data[0] not in {0, 1}:
+        return None
+    matrix_start = 40 if data[0] == 0 else 52
+    width_start = matrix_start + 36
+    if len(data) < width_start + 8:
+        return None
+    width_fixed = int.from_bytes(data[width_start:width_start + 4], "big")
+    height_fixed = int.from_bytes(data[width_start + 4:width_start + 8], "big")
+    width, height = round(width_fixed / 65536), round(height_fixed / 65536)
+    if not 0 < width <= 32768 or not 0 < height <= 32768:
+        return None
+    matrix = [int.from_bytes(data[matrix_start + index:matrix_start + index + 4], "big", signed=True)
+              for index in range(0, 36, 4)]
+    a, b, u, c, d, v, _x, _y, w = matrix
+    unit = 65536
+    # Only orthogonal display transforms are supported; reject perspective,
+    # scaling and shear rather than claiming an unverified natural size.
+    if u != 0 or v != 0 or w != 1 << 30:
+        return None
+    if (abs(a), abs(b), abs(c), abs(d)) == (unit, 0, 0, unit):
+        return width, height
+    if (abs(a), abs(b), abs(c), abs(d)) == (0, unit, unit, 0):
+        return height, width
+    return None
 
 
 def mp4_duration_seconds(

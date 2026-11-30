@@ -489,6 +489,61 @@ void main() {
       },
     );
 
+    testWidgets(
+      'verified refresh replaces a mounted legacy fallback at $width',
+      (tester) async {
+        Widget carousel({bool verified = false}) => TydesDesktopPostWidth(
+          child: SocialPostMediaCarousel(
+            key: const ValueKey('retained-ocean-row'),
+            media: [
+              SocialMediaAttachmentModel.fromJson({
+                'id': 'legacy-ocean',
+                'media_type': 'video',
+                'url': 'https://video.example.invalid/legacy-ocean.mov',
+                'thumbnail_url': '',
+                if (verified) 'width': 1920,
+                if (verified) 'height': 1080,
+                'dimensions_verified': verified,
+              }),
+            ],
+          ),
+        );
+        await _pumpPlayer(tester, width: width, child: carousel());
+        videos.initialize(0, size: const Size(1920, 1080));
+        for (var frame = 0; frame < 8; frame++) {
+          await tester.pump(const Duration(milliseconds: 20));
+        }
+        expect(
+          tester
+              .widget<SocialPostMediaFrame>(find.byType(SocialPostMediaFrame))
+              .naturalAspectRatio,
+          4 / 5,
+        );
+        // A pull refresh returns the durable repaired size for this same source.
+        // It must correct the retained row without replacing its playing video.
+        await _pumpPlayer(
+          tester,
+          width: width,
+          child: carousel(verified: true),
+        );
+        expect(videos.streams, hasLength(1));
+        final frame = tester.getSize(find.byType(PageView));
+        expect(frame.width / frame.height, closeTo(16 / 9, .00001));
+        expect(
+          tester
+              .widget<SocialPostMediaFrame>(find.byType(SocialPostMediaFrame))
+              .naturalAspectRatio,
+          closeTo(16 / 9, .00001),
+        );
+        for (var tick = 0; tick < 4; tick++) {
+          await tester.pump(const Duration(milliseconds: 20));
+          expect(tester.getSize(find.byType(PageView)), frame);
+        }
+        expect(tester.takeException(), isNull);
+        await tester.pumpWidget(const SizedBox.shrink());
+      },
+    );
+
     testWidgets('verified dimensions override stale decoded cache at $width', (
       tester,
     ) async {

@@ -17,6 +17,7 @@ from app.core.runtime import (
     uses_local_media_storage,
 )
 from app.core.media_cleanup import run_media_cleanup
+from app.core.social_media_geometry_backfill import backfill_recent_media_geometry
 from app.core.store import store
 from app.modules.ads.router import router as ads_router
 from app.modules.admin.router import router as admin_router
@@ -123,10 +124,14 @@ async def _media_cleanup_loop() -> None:
 @asynccontextmanager
 async def lifespan(_app: FastAPI):
     cleanup_task = asyncio.create_task(_media_cleanup_loop())
+    geometry_task = asyncio.create_task(backfill_recent_media_geometry())
     try:
         yield
     finally:
+        geometry_task.cancel()
         cleanup_task.cancel()
+        with suppress(asyncio.CancelledError):
+            await geometry_task
         with suppress(asyncio.CancelledError):
             await cleanup_task
 

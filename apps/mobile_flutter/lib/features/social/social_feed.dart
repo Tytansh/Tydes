@@ -2836,10 +2836,17 @@ class _SocialPostMediaCarouselState extends State<SocialPostMediaCarousel> {
     final selected = media[_pageIndex];
     final selectedSize = _naturalSize(selected);
     final multiple = media.length > 1;
+    final selectedKey = _sourceKey(selected);
+    // An explicit data refresh can deliver newly repaired canonical geometry.
+    // Replace an old fallback at that boundary; decoder callbacks alone still
+    // cannot move a mounted row while its media becomes ready.
+    if (!multiple && selected.dimensionsVerified && selectedSize != null) {
+      _frameRatios[selectedKey] = selectedSize.aspectRatio;
+    }
     final frameRatio = multiple
         ? 4 / 5
         : _frameRatios.putIfAbsent(
-            _sourceKey(selected),
+            selectedKey,
             () => selectedSize?.aspectRatio ?? 4 / 5,
           );
     final sources = media.map(_sourceKey).toSet();
