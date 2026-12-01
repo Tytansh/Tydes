@@ -20,6 +20,8 @@ from app.core.media_cleanup import run_media_cleanup
 from app.core.social_media_geometry_backfill import backfill_recent_media_geometry
 from app.core.store import store
 from app.core.alert_scheduler import bounded_env as alert_bounded_env, enabled as alert_evaluation_enabled, run_alert_evaluations
+from app.core.push_sender import run_push_deliveries
+from app.core.push_transport import delivery_enabled as push_delivery_enabled
 from app.modules.ads.router import router as ads_router
 from app.modules.admin.router import router as admin_router
 from app.modules.alerts.router import router as alerts_router
@@ -27,6 +29,7 @@ from app.modules.auth.router import router as auth_router
 from app.modules.billing.router import router as billing_router
 from app.modules.forecasts.router import router as forecasts_router
 from app.modules.messages.router import router as messages_router
+from app.modules.notifications.router import router as notifications_router
 from app.modules.social.router import router as social_router
 from app.modules.spots.router import router as spots_router
 from app.modules.public.router import router as public_router
@@ -134,17 +137,35 @@ async def _alert_evaluation_loop() -> None:
         await asyncio.sleep(alert_bounded_env("ALERT_EVALUATION_INTERVAL_SECONDS", 60, 60, 3600))
 
 
+async def _push_delivery_loop() -> None:
+    while True:
+        if push_delivery_enabled():
+            try:
+                await asyncio.to_thread(run_push_deliveries, store)
+            except asyncio.CancelledError:
+                raise
+            except Exception:
+                # Capability/device URLs can occur in provider errors. Do not
+                # print exceptions or tracebacks containing private routing data.
+                logger.error("Scheduled push delivery could not complete")
+        await asyncio.sleep(alert_bounded_env("PUSH_DELIVERY_INTERVAL_SECONDS", 60, 60, 3600))
+
+
 @asynccontextmanager
 async def lifespan(_app: FastAPI):
     cleanup_task = asyncio.create_task(_media_cleanup_loop())
     geometry_task = asyncio.create_task(backfill_recent_media_geometry())
     alert_task = asyncio.create_task(_alert_evaluation_loop())
+    push_task = asyncio.create_task(_push_delivery_loop())
     try:
         yield
     finally:
         geometry_task.cancel()
         cleanup_task.cancel()
         alert_task.cancel()
+        push_task.cancel()
+        with suppress(asyncio.CancelledError):
+            await push_task
         with suppress(asyncio.CancelledError):
             await alert_task
         with suppress(asyncio.CancelledError):
@@ -339,6 +360,7 @@ app.include_router(public_router, prefix="/api/v1")
 app.include_router(forecasts_router, prefix="/api/v1")
 app.include_router(social_router, prefix="/api/v1")
 app.include_router(messages_router, prefix="/api/v1")
+app.include_router(notifications_router, prefix="/api/v1")
 app.include_router(trips_router, prefix="/api/v1")
 app.include_router(alerts_router, prefix="/api/v1")
 app.include_router(billing_router, prefix="/api/v1")

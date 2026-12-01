@@ -31,10 +31,11 @@ export PUBLIC_BACKEND_URL=http://127.0.0.1:8000
 
 `ALERT_EVALUATION_ENABLED` defaults to `false`. The optional PostgreSQL worker
 evaluates due surf alerts and records **pending** events in a durable outbox.
-It does not send APNs/WebPush or email, and the outbox is not yet connected to
-the in-app notifications UI. Remote notification delivery still needs a verified
-transport, credentials, client opt-in and device tests. Do not enable the flag
-as a substitute for completing that setup.
+This evaluator does not itself send notifications. A separate, default-off
+APNs/WebPush sender and explicit client opt-in are implemented below. The outbox
+is not the in-app notifications UI. Production credentials, signed native push
+entitlements and real-device delivery tests remain activation prerequisites.
+Do not enable either flag as a substitute for completing that setup.
 
 The first usable evaluation (and the first after changed settings) establishes a
 baseline without replaying old matches. Provider outages do not rearm an already
@@ -52,10 +53,72 @@ about provider-account billing. Configurable bounded controls are
 
 Legacy schedules bootstrap in persisted 100-row batches. Leases expire after
 three minutes; no database locks are held while fetching forecasts. Pending
-outbox entries are capped at 100 per recipient and become eligible for cleanup
+unprocessed outbox entries are capped at 100 per recipient and become eligible for cleanup
 after 30 days. While the worker is enabled, bounded cleanup batches also remove
 entries for deleted, banned or unverified recipients.
 Deleting an alert/account cascades its associated schedules and outbox records.
+
+### Closed-app surf notifications (implemented, not activated)
+
+`PUSH_DELIVERY_ENABLED=false` is the default. The sender additionally requires
+`ALERT_EVALUATION_ENABLED=true`, matching PostgreSQL auth/planning/rate-limit
+storage, valid provider configuration and a verified user's explicit opt-in.
+No Firebase project or new paid service is required by this implementation.
+
+- `GET /api/v1/notifications/push/config` exposes only readiness and the **public**
+  VAPID key. `PUT /api/v1/notifications/push/subscriptions` binds a web/APNs
+  installation to the current verified account and session. No user ID is
+  accepted from the request body. At most five registrations are retained per
+  account. An active other account's device registration cannot be stolen.
+- `DELETE /api/v1/notifications/push/subscriptions/{id}` confirms removal only
+  for the owning account/current session. Missing or foreign IDs are opaque
+  idempotent no-ops; an owned registration changed to another session returns
+  `409`, not a fake successful removal. Logout/reset/session expiry suppress
+  future delivery even if a client's revoke request fails. Account/session
+  deletion cascades its private registrations and pending device jobs.
+- Per-device deliveries use bounded leases, generation/revision checks and
+  current alert/plan/session checks immediately before provider I/O. New device
+  opt-ins and reenrolments do not replay prior events. Stale surf episodes expire
+  after 30 minutes. All-device completion retires the parent outbox entry without
+  falsely labelling it device-delivered; partial batches remain pending.
+- Defaults allow at most five claimed jobs/run, three wire attempts/job,
+  10 dispatch reservations/minute globally, 1,000/day globally, 5/hour and 20/day
+  per account, and 5/hour per device. Dispatch budgets are conservative: a race
+  invalidated before send may still consume budget. Deadline/budget deferrals
+  before provider I/O do not spend a wire attempt. Failed persistent budgets
+  never fall back to process-local counters.
+- HTTPS vendor destinations are restricted to tested Chrome, Firefox and Apple
+  WebPush hosts. Redirects, private resolved addresses and environment proxies
+  are blocked. APNs uses fixed Apple endpoints with HTTP/2 and server-only ES256
+  credentials. Lock-screen text is generic; no chat text or spot name is sent.
+  Endpoint URLs, device tokens, subscription keys and provider errors are not
+  logged. A provider's acceptance is **not** proof of delivery or user receipt.
+  Deterministic tags/collapse IDs reduce ambiguous-retry duplicates; this is not
+  an exactly-once delivery guarantee. A send already in flight can race logout.
+
+Server-only configuration (never put private values in Flutter defines, Sites,
+commits or screenshots):
+
+- WebPush: `PUSH_VAPID_PRIVATE_KEY` (P-256 PEM), `PUSH_VAPID_PUBLIC_KEY`
+  (matching base64url uncompressed public point), `PUSH_VAPID_SUBJECT`
+  (`mailto:` operator contact).
+- Native iOS: `PUSH_APNS_PRIVATE_KEY` (Apple P-256 `.p8` PEM),
+  `PUSH_APNS_KEY_ID`, `PUSH_APNS_TEAM_ID`, `PUSH_APNS_TOPIC` (bundle ID),
+  `PUSH_APNS_ENVIRONMENT` (`sandbox` or `production`). Only the configured
+  environment is allowed. See `apps/mobile_flutter/ios/README-push.md` for the
+  explicit signing/entitlement setup; default builds stay push-disabled.
+
+Before activation, verify fresh **current-hour**, not daily-max, surf evaluation,
+the conservative scheduler's capacity at expected scale, account switching,
+logout/reset, expiry, permission denial, and accepted-vs-delivered behavior on a
+physical iPhone. Safari iPhone WebPush also needs a supported installed Home
+Screen web app and user permission. Do not enable push just because offline or
+simulator tests pass. Email, direct-message and social-event remote pushes are
+not included in this surf-alert-only transport.
+
+Protocol references: [Web Push RFC 8030](https://www.rfc-editor.org/rfc/rfc8030),
+[Apple APNs token authentication](https://developer.apple.com/documentation/usernotifications/establishing-a-token-based-connection-to-apns),
+[PyWebPush](https://github.com/web-push-libs/pywebpush).
 
 ## Flutter
 

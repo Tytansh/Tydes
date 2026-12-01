@@ -248,7 +248,7 @@ class PostgresPlanningRepository:
                            "message": current.status_reason, "created_at": now.isoformat()}
                 connection.execute("""INSERT INTO alert_notification_outbox(id,alert_id,recipient_user_id,episode,payload)
                     SELECT %s,%s,%s,%s,%s WHERE (
-                        SELECT COUNT(*) FROM alert_notification_outbox WHERE recipient_user_id=%s AND state='pending'
+                        SELECT COUNT(*) FROM alert_notification_outbox WHERE recipient_user_id=%s AND state='pending' AND processed_at IS NULL
                     )<100 ON CONFLICT(alert_id,episode) DO NOTHING""",
                     (identifier, current.id, user.id, episode, self._jsonb(payload), user.id))
             connection.execute("UPDATE planning_alerts SET payload=%s,updated_at=NOW() WHERE id=%s AND user_id=%s",
@@ -405,7 +405,8 @@ class PostgresPlanningRepository:
                 id TEXT PRIMARY KEY,alert_id TEXT NOT NULL REFERENCES planning_alerts(id) ON DELETE CASCADE,
                 recipient_user_id TEXT NOT NULL,episode BIGINT NOT NULL,payload JSONB NOT NULL,
                 state TEXT NOT NULL DEFAULT 'pending' CHECK(state IN ('pending','delivered','cancelled')),
-                created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),UNIQUE(alert_id,episode))""")
+                created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),processed_at TIMESTAMPTZ,UNIQUE(alert_id,episode))""")
+            connection.execute("ALTER TABLE alert_notification_outbox ADD COLUMN IF NOT EXISTS processed_at TIMESTAMPTZ")
             connection.execute("CREATE INDEX IF NOT EXISTS alert_outbox_recipient_idx ON alert_notification_outbox(recipient_user_id,created_at) WHERE state='pending'")
             connection.execute("CREATE INDEX IF NOT EXISTS alert_outbox_retention_idx ON alert_notification_outbox(created_at)")
 
