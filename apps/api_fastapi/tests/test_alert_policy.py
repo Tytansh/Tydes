@@ -24,7 +24,7 @@ os.environ["TYDES_DATA_DIR"] = _test_state_dir
 os.environ["TYDES_STATE_FILE"] = str(Path(_test_state_dir) / "demo_state.json")
 from app.core.alert_policy import AlertPolicyError
 from app.core.auth import require_authenticated_user
-from app.core.models import Alert, ForecastEntry, TideForecast, build_seed
+from app.core.models import Alert, DetailedForecastHour, DetailedSpotForecast, ForecastEntry, TideForecast, build_seed
 from app.core.postgres_planning import PostgresPlanningRepository
 from app.core.rate_limit import api_rate_limiter
 from app.core.store import DemoStore
@@ -61,7 +61,16 @@ def subject(tmp_path, monkeypatch):
     def tides(spot, *args, **kwargs):
         store.calls.append(("tides", spot.id))
         return TideForecast(spot_id=spot.id, available=False)
-    store.weather_provider = SimpleNamespace(fetch_spot_forecast=forecast)
+    def detail(spot, **kwargs):
+        rows = store.weather_provider.fetch_spot_forecast(spot, **kwargs)
+        now = datetime.now(timezone.utc)
+        return DetailedSpotForecast(spot_id=spot.id, available=True, fetched_at=now,
+            source=rows[0].source if rows[0].confidence == "live" else "estimated",
+            local_date=spot_local_date(spot), hours=[DetailedForecastHour(
+                time=now.replace(minute=0, second=0, microsecond=0),
+                local_date=spot_local_date(spot), local_time="current hour",
+                wave_height_m=rows[0].wave_height_m, wind_kts=rows[0].wind_kts)])
+    store.weather_provider = SimpleNamespace(fetch_spot_forecast=forecast, fetch_spot_detail=detail)
     store.tide_provider = SimpleNamespace(fetch_spot_tides=tides)
     monkeypatch.delenv("TYDES_PREMIUM_EMAILS", raising=False)
     monkeypatch.setenv("ALERTS_MAX_PER_USER", "25")
