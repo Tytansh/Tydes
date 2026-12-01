@@ -18,7 +18,8 @@ import '../spots/map_feature_page.dart';
 import '../trips/trips_page.dart';
 
 class AppScaffold extends ConsumerStatefulWidget {
-  const AppScaffold({super.key});
+  const AppScaffold({super.key, this.initialTab});
+  final int? initialTab;
 
   @override
   ConsumerState<AppScaffold> createState() => _AppScaffoldState();
@@ -27,11 +28,19 @@ class AppScaffold extends ConsumerStatefulWidget {
 class _AppScaffoldState extends ConsumerState<AppScaffold>
     with WidgetsBindingObserver {
   DateTime? _lastAccountRefresh;
+  bool _initialTabApplied = false;
 
   @override
   void initState() {
     super.initState();
     WidgetsBinding.instance.addObserver(this);
+    if (widget.initialTab != null) {
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (!mounted) return;
+        ref.read(currentTabProvider.notifier).state = widget.initialTab!;
+        setState(() => _initialTabApplied = true);
+      });
+    }
   }
 
   @override
@@ -76,7 +85,10 @@ class _AppScaffoldState extends ConsumerState<AppScaffold>
       return const _AppAuthGate(message: 'Taking you to sign in...');
     }
 
-    final tab = ref.watch(currentTabProvider);
+    final selectedTab = ref.watch(currentTabProvider);
+    final tab = !_initialTabApplied && widget.initialTab != null
+        ? widget.initialTab!
+        : selectedTab;
     final unreadInboxCount = watchInboxCounts(ref, profile.id).total;
     final pages = ref.watch(shellPagesProvider);
     final requestedMap = ref.watch(mainMapFocusProvider);

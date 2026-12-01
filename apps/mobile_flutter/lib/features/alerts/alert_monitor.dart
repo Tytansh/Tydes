@@ -5,11 +5,14 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import '../../core/network/api_models.dart';
 import '../../core/network/surf_repository.dart';
 import '../../core/notifications/notification_service.dart';
+import '../../core/notifications/push_registration_state.dart';
 
 final alertMonitorProvider = Provider<AlertMonitor>((ref) {
   return AlertMonitor(
     repository: ref.watch(surfRepositoryProvider),
     notifications: ref.watch(notificationServiceProvider),
+    remoteDeliveryRegistered: () =>
+        ref.read(remotePushRegisteredAccountProvider) != null,
   );
 });
 
@@ -17,11 +20,14 @@ class AlertMonitor {
   AlertMonitor({
     required SurfRepository repository,
     required NotificationService notifications,
+    bool Function()? remoteDeliveryRegistered,
   }) : _repository = repository,
-       _notifications = notifications;
+       _notifications = notifications,
+       _remoteDeliveryRegistered = remoteDeliveryRegistered ?? (() => false);
 
   final SurfRepository _repository;
   final NotificationService _notifications;
+  final bool Function() _remoteDeliveryRegistered;
   final Map<String, String> _seenTriggerTokens = <String, String>{};
 
   Timer? _timer;
@@ -31,7 +37,7 @@ class AlertMonitor {
   Future<void> initialize() async {
     final generation = _generation;
     try {
-      await _notifications.initialize();
+      if (!await _notifications.initialize()) return;
     } catch (_) {
       // A platform without local notifications must not break browsing.
       return;
@@ -58,11 +64,13 @@ class AlertMonitor {
           final previous = _seenTriggerTokens[alert.id];
           if (previous != token) {
             final spotName = spotNames[alert.spotId] ?? 'Surf alert';
-            await _notifications.showAlertTriggered(
-              id: alert.id.hashCode,
-              title: '$spotName is on',
-              body: alert.statusReason ?? _alertNotificationBody(alert),
-            );
+            if (!_remoteDeliveryRegistered()) {
+              await _notifications.showAlertTriggered(
+                id: alert.id.hashCode,
+                title: '$spotName is on',
+                body: alert.statusReason ?? _alertNotificationBody(alert),
+              );
+            }
             _seenTriggerTokens[alert.id] = token;
           }
         } else {

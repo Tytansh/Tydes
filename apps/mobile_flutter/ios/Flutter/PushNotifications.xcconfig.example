@@ -1,0 +1,7 @@
+// Only enable after Apple's App ID and provisioning profiles include Push
+// Notifications, and server-side APNs delivery is configured and tested.
+// Do not put any APNs key, .p8 content, password, or token in this file.
+TYDES_REMOTE_NOTIFICATIONS_ENABLED = YES
+TYDES_CODE_SIGN_ENTITLEMENTS = Runner/RunnerPush.entitlements
+// Debug supplies development; Profile/Release supply production. The signed
+// aps-environment entitlement must agree with the provisioning profile.

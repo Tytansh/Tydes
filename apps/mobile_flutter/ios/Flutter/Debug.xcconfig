@@ -1,2 +1,6 @@
 #include? "Pods/Target Support Files/Pods-Runner/Pods-Runner.debug.xcconfig"
 #include "Generated.xcconfig"
+TYDES_REMOTE_NOTIFICATIONS_ENABLED = NO
+TYDES_APNS_ENVIRONMENT = development
+TYDES_CODE_SIGN_ENTITLEMENTS = Runner/Runner.entitlements
+#include? "PushNotifications.local.xcconfig"

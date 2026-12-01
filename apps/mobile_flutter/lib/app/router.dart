@@ -132,6 +132,10 @@ final appRouterProvider = Provider<GoRouter>((ref) {
       GoRoute(path: '/explore/map', redirect: (_, _) => '/explore'),
       GoRoute(path: '/explore/events', redirect: (_, _) => '/explore'),
       GoRoute(
+        path: '/alerts',
+        builder: (_, _) => const AppScaffold(initialTab: 3),
+      ),
+      GoRoute(
         path: '/spot/:spotId',
         builder: (_, state) =>
             SharedSpotPage(spotId: state.pathParameters['spotId']!),

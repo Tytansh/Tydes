@@ -23,6 +23,7 @@ String safeAuthReturnPath(String? value) {
     '/people-search',
     '/messages',
     '/notifications',
+    '/alerts',
     '/admin',
     '/explore',
     '/explore/map',

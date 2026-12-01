@@ -79,6 +79,19 @@ export function verifyDeferredComposerCode(main, chunks) {
   return composerChunks.map(chunk => chunk.file);
 }
 
+export function verifyDeferredPushCode(main, chunks) {
+  const markers = [
+    'Closed-app surf alerts are enabled for this account on this device.',
+    'Message previews and event activity are not included in this setting.',
+  ];
+  for (const marker of markers) {
+    assert(!main.includes(marker), `Push settings returned to the initial bundle: ${marker}`);
+  }
+  const pushChunks = chunks.filter(chunk => markers.every(marker => chunk.source.includes(marker)));
+  assert.equal(pushChunks.length, 1, 'Push settings must stay in one deferred feature chunk.');
+  return pushChunks.map(chunk => chunk.file);
+}
+
 // Repeatable release-size guard. Browser timings/FPS are measured separately;
 // neither bundle size nor widget counts are substitutes for frame profiling.
 if (process.argv[1] && import.meta.url === pathToFileURL(path.resolve(process.argv[1])).href) {
@@ -103,6 +116,14 @@ if (process.argv[1] && import.meta.url === pathToFileURL(path.resolve(process.ar
   const deferredComposerChunks = verifyDeferredComposerCode(main.toString('utf8'), chunks.map(file => ({
     file, source: fs.readFileSync(path.join(directory, file), 'utf8'),
   })));
+  const deferredPushChunks = verifyDeferredPushCode(main.toString('utf8'), chunks.map(file => ({
+    file, source: fs.readFileSync(path.join(directory, file), 'utf8'),
+  })));
+  assert(!/<script\b[^>]*src=["'][^"']*tydes-push\.js/i.test(html),
+    'Web Push must be loaded only by the opted-in/deferred feature, not at startup.');
+  for (const file of ['tydes-push.js', 'tydes-push-sw.js']) {
+    assert(fs.statSync(path.join(directory, file)).size > 0, `Missing optional push asset: ${file}`);
+  }
   assert(html.includes('as="script" href="main.dart.js"'), 'Missing early app-script discovery.');
   console.log(JSON.stringify({
     initialJavaScriptBytes: main.length,
@@ -111,6 +132,7 @@ if (process.argv[1] && import.meta.url === pathToFileURL(path.resolve(process.ar
     deferredMapChunks,
     deferredAdminChunks,
     deferredComposerChunks,
+    deferredPushChunks,
     startupFetchPreloads,
     bootstrap: 'inline',
     status: 'Mobile release-size budget passed',

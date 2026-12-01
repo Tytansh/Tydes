@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { test } from 'node:test';
 
-import { verifyDeferredAdminCode, verifyDeferredComposerCode, verifyDeferredMapCode, verifyStartupAssetHints } from './verify_mobile_performance.mjs';
+import { verifyDeferredAdminCode, verifyDeferredComposerCode, verifyDeferredMapCode, verifyDeferredPushCode, verifyStartupAssetHints } from './verify_mobile_performance.mjs';
 
 const html = readFileSync(new URL('../web/index.html', import.meta.url), 'utf8');
 const fontManifest = [
@@ -66,4 +66,12 @@ test('post composer stays outside the initial app download', () => {
   assert.deepEqual(verifyDeferredComposerCode('app code', [{ file: 'composer.part.js', source }]), ['composer.part.js']);
   assert.throws(() => verifyDeferredComposerCode(source, []), /initial bundle/);
   assert.throws(() => verifyDeferredComposerCode('app code', []), /one deferred chunk/);
+});
+
+test('optional push settings stay deferred and its bridge is never a startup script', () => {
+  const source = 'Closed-app surf alerts are enabled for this account on this device. Message previews and event activity are not included in this setting.';
+  assert.deepEqual(verifyDeferredPushCode('app code', [{ file: 'push.part.js', source }]), ['push.part.js']);
+  assert.throws(() => verifyDeferredPushCode(source, []), /initial bundle/);
+  assert.throws(() => verifyDeferredPushCode('app code', []), /deferred feature chunk/);
+  assert(!/<script\b[^>]*src=["'][^"']*tydes-push\.js/i.test(html));
 });

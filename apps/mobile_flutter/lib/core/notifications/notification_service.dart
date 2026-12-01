@@ -1,49 +1,29 @@
-import 'package:flutter_local_notifications/flutter_local_notifications.dart';
+import 'package:flutter/foundation.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
+
+import 'local_notification_backend.dart';
+import 'local_notification_backend_impl.dart' deferred as local_notifications;
 
 final notificationServiceProvider = Provider<NotificationService>((ref) {
   return NotificationService();
 });
 
+/// Local presentation is lazy and never prompts merely because TYDES opens.
+/// Remote delivery is a separate, explicitly opted-in account/device setting.
 class NotificationService {
-  final FlutterLocalNotificationsPlugin _plugin =
-      FlutterLocalNotificationsPlugin();
-  bool _initialized = false;
+  Future<LocalNotificationBackend>? _backend;
 
-  Future<bool> initialize() async {
-    if (_initialized) return true;
-    const androidSettings = AndroidInitializationSettings(
-      '@mipmap/ic_launcher',
-    );
-    const darwinSettings = DarwinInitializationSettings();
-    const initializationSettings = InitializationSettings(
-      android: androidSettings,
-      iOS: darwinSettings,
-      macOS: darwinSettings,
-    );
-    await _plugin.initialize(settings: initializationSettings);
-    final granted = await _requestPermissions();
-    _initialized = true;
-    return granted;
-  }
+  Future<LocalNotificationBackend> _loadBackend() => _backend ??= () async {
+    await local_notifications.loadLibrary();
+    return local_notifications.createLocalNotificationBackend();
+  }();
+
+  Future<bool> initialize() async =>
+      !kIsWeb && await (await _loadBackend()).initialize();
 
   Future<bool> requestPermissions() async {
-    await initialize();
-    return _requestPermissions();
-  }
-
-  Future<bool> _requestPermissions() async {
-    final iosGranted = await _plugin
-        .resolvePlatformSpecificImplementation<
-          IOSFlutterLocalNotificationsPlugin
-        >()
-        ?.requestPermissions(alert: true, badge: true, sound: true);
-    final macGranted = await _plugin
-        .resolvePlatformSpecificImplementation<
-          MacOSFlutterLocalNotificationsPlugin
-        >()
-        ?.requestPermissions(alert: true, badge: true, sound: true);
-    return iosGranted ?? macGranted ?? true;
+    if (!await initialize()) return false;
+    return (await _loadBackend()).requestPermissions();
   }
 
   Future<void> showAlertTriggered({
@@ -51,35 +31,14 @@ class NotificationService {
     required String title,
     required String body,
   }) async {
-    await initialize();
-    const details = NotificationDetails(
-      android: AndroidNotificationDetails(
-        'surf_alerts',
-        'Surf alerts',
-        channelDescription: 'Notifications when saved surf alerts are on.',
-        importance: Importance.high,
-        priority: Priority.high,
-      ),
-      iOS: DarwinNotificationDetails(
-        presentAlert: true,
-        presentBadge: true,
-        presentSound: true,
-      ),
-      macOS: DarwinNotificationDetails(
-        presentAlert: true,
-        presentBadge: true,
-        presentSound: true,
-      ),
-    );
-    await _plugin.show(
-      id: id,
-      title: title,
-      body: body,
-      notificationDetails: details,
-    );
+    if (!await initialize()) return;
+    await (await _loadBackend()).show(id: id, title: title, body: body);
   }
 
   Future<void> showTestNotification() async {
+    if (!await requestPermissions()) {
+      throw StateError('Notifications are disabled in your device settings.');
+    }
     await showAlertTriggered(
       id: 999001,
       title: 'TYDES test notification',

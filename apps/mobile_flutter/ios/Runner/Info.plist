@@ -24,6 +24,10 @@
 	<string>????</string>
 	<key>CFBundleVersion</key>
 	<string>$(FLUTTER_BUILD_NUMBER)</string>
+	<key>TydesRemoteNotificationsEnabled</key>
+	<string>$(TYDES_REMOTE_NOTIFICATIONS_ENABLED)</string>
+	<key>TydesPushEnvironment</key>
+	<string>$(TYDES_APNS_ENVIRONMENT)</string>
 	<key>LSRequiresIPhoneOS</key>
 	<true/>
 	<key>NSPhotoLibraryUsageDescription</key>

@@ -10,6 +10,8 @@ import 'package:mobile_flutter/app/app.dart';
 import 'package:mobile_flutter/app/router.dart';
 import 'package:mobile_flutter/core/network/demo_persistence.dart';
 import 'package:mobile_flutter/core/network/surf_repository.dart';
+import 'package:mobile_flutter/core/notifications/push_preference_store.dart';
+import 'package:mobile_flutter/core/notifications/remote_push_coordinator.dart';
 import 'package:mobile_flutter/core/theme/theme_preference.dart';
 import 'package:mobile_flutter/features/auth/auth_page.dart';
 import 'package:mobile_flutter/features/auth/auth_return_path.dart';
@@ -24,6 +26,11 @@ import 'package:mobile_flutter/features/social/public_profile_page.dart';
 import 'package:mobile_flutter/features/social/social_profile.dart';
 import 'package:mobile_flutter/features/paywall/paywall_page.dart';
 import 'package:mobile_flutter/features/admin/admin_users_page.dart';
+
+class _NoPushOptIn extends PushPreferenceStore {
+  @override
+  Future<String?> load() async => null;
+}
 
 class _Sessions extends DemoPersistence {
   String? token = 'alice';
@@ -140,6 +147,7 @@ Future<ProviderContainer> _show(
   final container = ProviderContainer(
     overrides: [
       demoPersistenceProvider.overrideWithValue(sessions),
+      pushPreferenceStoreProvider.overrideWithValue(_NoPushOptIn()),
       dioProvider.overrideWithValue(dio),
       routerInitialLocationProvider.overrideWithValue(route),
       initialThemeModeProvider.overrideWithValue(mode),

@@ -7,6 +7,7 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:image_picker/image_picker.dart';
 
 import '../moderation/content_moderation.dart';
+import '../notifications/remote_push_coordinator.dart';
 import 'api_config.dart';
 import 'api_error_message.dart';
 import 'api_models.dart';
@@ -114,6 +115,8 @@ final surfRepositoryProvider = Provider<SurfRepository>((ref) {
     onAccountChanged: () {
       ref.read(accountSessionRevisionProvider.notifier).state++;
     },
+    beforeSessionChange: () =>
+        ref.read(remotePushCoordinatorProvider).beforeSessionEnds(),
     onProfileConfirmed: (profile) {
       final ids = profile.favoriteSpotIds.toSet();
       if (!setEquals(ref.read(confirmedFavoriteSpotIdsProvider), ids)) {
@@ -166,10 +169,12 @@ class SurfRepository {
     int Function()? sessionRevision,
     void Function(UserProfile profile)? onProfileConfirmed,
     void Function()? onAccountChanged,
+    Future<void> Function()? beforeSessionChange,
   }) : _isVerificationRequired = isVerificationRequired,
        _sessionRevision = sessionRevision ?? (() => 0),
        _onProfileConfirmed = onProfileConfirmed,
-       _onAccountChanged = onAccountChanged {
+       _onAccountChanged = onAccountChanged,
+       _beforeSessionChange = beforeSessionChange {
     // Never let an old account's response update a retained screen after a
     // sign-out/sign-in. This also covers consumers using the shared Dio.
     _dio.interceptors.add(
@@ -230,6 +235,7 @@ class SurfRepository {
   final int Function() _sessionRevision;
   final void Function(UserProfile profile)? _onProfileConfirmed;
   final void Function()? _onAccountChanged;
+  final Future<void> Function()? _beforeSessionChange;
   static const _accountSnapshotKey = 'tydes.accountRequest';
   String? _confirmedMeToken;
   UserProfile? _confirmedMe;
@@ -375,6 +381,7 @@ class SurfRepository {
       if (token == null || token.isEmpty) {
         throw StateError('Google did not complete sign-in.');
       }
+      await _beforeSessionChange?.call();
       await _demoPersistence.saveAccessToken(token);
       DemoSeed.me = profile;
       return SignupResult(
@@ -418,6 +425,7 @@ class SurfRepository {
       if (profile.id.isEmpty || profile.email.isEmpty) {
         throw StateError('Your account response was incomplete.');
       }
+      await _beforeSessionChange?.call();
       await _demoPersistence.saveAccessToken(token);
       DemoSeed.me = profile;
       return profile;
@@ -451,6 +459,7 @@ class SurfRepository {
       );
       final token = session['access_token'] as String?;
       if (token != null) {
+        await _beforeSessionChange?.call();
         await _demoPersistence.saveAccessToken(token);
       }
       DemoSeed.me = profile;
@@ -531,6 +540,7 @@ class SurfRepository {
       final data = response.data!;
       final token = data['access_token'] as String?;
       if (token != null) {
+        await _beforeSessionChange?.call();
         await _demoPersistence.saveAccessToken(token);
       }
       final profile = UserProfile.fromJson(
@@ -550,6 +560,9 @@ class SurfRepository {
 
   Future<UserProfile> logout() async {
     _socialMediaGeometry.clear();
+    // Clear the local device binding before a token is replaced/removed. The
+    // server also rechecks the owning auth session before remote delivery.
+    await _beforeSessionChange?.call();
     final token = await _demoPersistence.loadAccessToken();
     if (token == null) {
       clearAccountScopedState();
@@ -573,6 +586,7 @@ class SurfRepository {
   }
 
   Future<UserProfile> deleteAccount() async {
+    await _beforeSessionChange?.call();
     final token = await _demoPersistence.loadAccessToken();
     if (token == null) {
       throw StateError('Sign in before deleting your account.');
@@ -592,6 +606,35 @@ class SurfRepository {
         'Account deletion could not be confirmed. You are still signed in. Please try again.',
       );
     }
+  }
+
+  Future<Map<String, dynamic>> fetchPushConfiguration() async {
+    final response = await _dio.get<Map<String, dynamic>>(
+      '/notifications/push/config',
+    );
+    if (response.data == null) {
+      throw StateError('Push configuration could not be checked.');
+    }
+    return response.data!;
+  }
+
+  Future<String> registerPushSubscription(Map<String, dynamic> payload) async {
+    final response = await _dio.put<Map<String, dynamic>>(
+      '/notifications/push/subscriptions',
+      data: payload,
+    );
+    final id = response.data?['id'];
+    if (id is! String || !RegExp(r'^[A-Za-z0-9_-]{1,160}$').hasMatch(id)) {
+      throw StateError('Push registration could not be confirmed.');
+    }
+    return id;
+  }
+
+  Future<void> deletePushSubscription(String id) async {
+    if (!RegExp(r'^[A-Za-z0-9_-]{1,160}$').hasMatch(id)) {
+      throw const FormatException('Invalid push registration');
+    }
+    await _dio.delete<void>('/notifications/push/subscriptions/$id');
   }
 
   /// Retained UI is safe only for the exact session that confirmed it.
@@ -642,6 +685,7 @@ class SurfRepository {
       if (isEmailVerificationRequired(error)) rethrow;
       final statusCode = error.response?.statusCode;
       if (statusCode == 401 || statusCode == 403) {
+        await _beforeSessionChange?.call();
         if (!await _demoPersistence.clearAccessTokenIfMatches(token)) {
           return fetchMe();
         }

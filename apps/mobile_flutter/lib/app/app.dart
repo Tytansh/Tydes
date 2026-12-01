@@ -13,6 +13,7 @@ import '../features/home/home_page.dart';
 import '../features/social/inbox_badges.dart';
 import '../core/network/api_models.dart';
 import '../core/network/surf_repository.dart';
+import '../core/notifications/remote_push_coordinator.dart';
 import 'package:go_router/go_router.dart';
 import 'router.dart';
 
@@ -21,10 +22,12 @@ class SurfTravelApp extends ConsumerStatefulWidget {
     super.key,
     this.enableAlertMonitor = true,
     this.enableInboxPolling = true,
+    this.enableRemotePush = true,
   });
 
   final bool enableAlertMonitor;
   final bool enableInboxPolling;
+  final bool enableRemotePush;
 
   @override
   ConsumerState<SurfTravelApp> createState() => _SurfTravelAppState();
@@ -34,6 +37,7 @@ class _SurfTravelAppState extends ConsumerState<SurfTravelApp>
     with WidgetsBindingObserver {
   ProviderSubscription<AsyncValue<UserProfile>>? _accountSubscription;
   ProviderSubscription<String?>? _verificationSubscription;
+  ProviderSubscription<int>? _sessionRevisionSubscription;
   GoRouter? _router;
   AlertMonitor? _monitor;
   String? _monitorAccount;
@@ -42,14 +46,22 @@ class _SurfTravelAppState extends ConsumerState<SurfTravelApp>
   bool _inboxForeground = true;
   bool _checkingInbox = false;
   int _monitorSyncRevision = 0;
+  String? _pushAccount;
+  int _pushAccountSession = -1;
+  RemotePushCoordinator? _pushCoordinator;
   @override
   void initState() {
     super.initState();
     WidgetsBinding.instance.addObserver(this);
     WidgetsBinding.instance.addPostFrameCallback((_) {
       if (!mounted) return;
-      if (widget.enableAlertMonitor || widget.enableInboxPolling) {
+      if (widget.enableAlertMonitor ||
+          widget.enableInboxPolling ||
+          widget.enableRemotePush) {
         _router = ref.read(appRouterProvider);
+        if (widget.enableRemotePush) {
+          _pushCoordinator = ref.read(remotePushCoordinatorProvider);
+        }
         _router!.routeInformationProvider.addListener(_syncMonitors);
         _accountSubscription = ref.listenManual(
           meProvider,
@@ -60,6 +72,17 @@ class _SurfTravelAppState extends ConsumerState<SurfTravelApp>
           emailVerificationRequiredTokenProvider,
           (_, _) => _syncMonitors(),
         );
+        if (widget.enableRemotePush) {
+          _pushCoordinator!.onOpenAlerts = () {
+            if (!mounted) return;
+            ref.read(currentTabProvider.notifier).state = 3;
+            _router?.go('/');
+          };
+          _sessionRevisionSubscription = ref.listenManual(
+            accountSessionRevisionProvider,
+            (_, _) => _syncMonitors(),
+          );
+        }
       }
     });
   }
@@ -68,11 +91,17 @@ class _SurfTravelAppState extends ConsumerState<SurfTravelApp>
   void dispose() {
     WidgetsBinding.instance.removeObserver(this);
     _inboxTimer?.cancel();
-    if (widget.enableAlertMonitor || widget.enableInboxPolling) {
+    if (widget.enableAlertMonitor ||
+        widget.enableInboxPolling ||
+        widget.enableRemotePush) {
       _accountSubscription?.close();
       _verificationSubscription?.close();
+      _sessionRevisionSubscription?.close();
       _router?.routeInformationProvider.removeListener(_syncMonitors);
       _monitor?.dispose();
+    }
+    if (widget.enableRemotePush) {
+      _pushCoordinator?.detach();
     }
     super.dispose();
   }
@@ -122,6 +151,31 @@ class _SurfTravelAppState extends ConsumerState<SurfTravelApp>
         refreshCounts: refreshInbox,
       );
     }
+    if (widget.enableRemotePush) {
+      _syncRemotePush(retainRefreshingProfile: retainRefreshingProfile);
+    }
+  }
+
+  void _syncRemotePush({bool retainRefreshingProfile = false}) {
+    final path = _router!.routeInformationProvider.value.uri.path;
+    final me = ref.read(meProvider);
+    final profile = me.hasError || (me.isLoading && !retainRefreshingProfile)
+        ? null
+        : me.valueOrNull;
+    final owner =
+        path == '/login' ||
+            path == '/verify-email' ||
+            path == '/account-check' ||
+            path.startsWith('/explore') ||
+            profile?.emailVerified != true ||
+            ref.read(emailVerificationRequiredTokenProvider) != null
+        ? null
+        : profile;
+    final session = ref.read(accountSessionRevisionProvider);
+    if (_pushAccount == owner?.id && _pushAccountSession == session) return;
+    _pushAccount = owner?.id;
+    _pushAccountSession = session;
+    unawaited(_pushCoordinator?.syncAccount(owner, session));
   }
 
   void _syncInboxMonitor({

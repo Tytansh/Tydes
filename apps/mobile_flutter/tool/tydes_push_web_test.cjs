@@ -1,0 +1,591 @@
+/* Dependency-free browser/worker safety tests; no provider or network calls. */
+'use strict';
+const test = require('node:test');
+const assert = require('node:assert/strict');
+const fs = require('node:fs');
+const path = require('node:path');
+const vm = require('node:vm');
+const {createECDH, randomUUID} = require('node:crypto');
+
+const web = path.resolve(__dirname, '../web');
+const bridgeSource = fs.readFileSync(path.join(web, 'tydes-push.js'), 'utf8');
+const workerSource = fs.readFileSync(path.join(web, 'tydes-push-sw.js'), 'utf8');
+const PUBLIC_KEY = createECDH('prime256v1').generateKeys().toString('base64url');
+const GENERATION = 'generation_current_123456789';
+const OLD_GENERATION = 'generation_previous_12345678';
+
+function deferred() {
+  let resolve, reject;
+  const promise = new Promise((yes, no) => { resolve = yes; reject = no; });
+  return {promise, resolve, reject};
+}
+const tick = () => new Promise(setImmediate);
+async function until(condition) {
+  for (let i = 0; i < 50 && !condition(); i++) await tick();
+  assert.ok(condition(), 'Expected asynchronous mock boundary was not reached');
+}
+
+function world() {
+  const value = {
+    data: new Map(), calls: [], logs: [], subscriptions: [], current: null,
+    txTail: Promise.resolve(), lockTail: Promise.resolve(), idbError: false,
+    transactionError: false, openGate: null, openBlocked: false, subscribeGate: null,
+    subscribeError: null, getGate: null, unsubscribeFails: false,
+    windows: [], shown: [], navigated: [], focused: [], opened: [], closed: 0,
+  };
+  value.indexedDB = {
+    open() {
+      value.calls.push('idb');
+      const request = {};
+      const gate = value.openGate;
+      if (value.openBlocked) setImmediate(() => request.onblocked?.());
+      Promise.resolve(gate?.promise).then(() => setImmediate(() => {
+        if (value.idbError) { request.onerror?.(); return; }
+        request.result = {
+          createObjectStore() {}, close() {},
+          transaction(_store, mode) {
+            if (value.transactionError) throw new Error('private database failure');
+            const operations = [];
+            let aborted = false;
+            const tx = {
+              abort() { aborted = true; },
+              objectStore() {
+                return {
+                  get(key) { const result = {}; operations.push({kind: 'get', key, result}); return result; },
+                  put(item, key) { const result = {}; operations.push({kind: 'put', key, item, result}); return result; },
+                  delete(key) { const result = {}; operations.push({kind: 'delete', key, result}); return result; },
+                };
+              },
+            };
+            const work = value.txTail.then(() => new Promise((resolve) => setImmediate(() => {
+              const snapshot = new Map(value.data);
+              while (operations.length && !aborted) {
+                const operation = operations.shift();
+                if (operation.kind === 'get') operation.result.result = snapshot.get(operation.key);
+                if (operation.kind === 'put') snapshot.set(operation.key, structuredClone(operation.item));
+                if (operation.kind === 'delete') snapshot.delete(operation.key);
+                operation.result.onsuccess?.();
+              }
+              if (aborted) tx.onabort?.();
+              else {
+                if (mode === 'readwrite') value.data = snapshot;
+                tx.oncomplete?.();
+              }
+              resolve();
+            })));
+            value.txTail = work.catch(() => {});
+            return tx;
+          },
+        };
+        request.onsuccess?.();
+      }));
+      return request;
+    },
+  };
+  value.locks = {
+    request(name, options, callback) {
+      assert.equal(name, 'tydes-push-enrollment-v1');
+      assert.equal(options.mode, 'exclusive');
+      const result = value.lockTail.then(callback);
+      value.lockTail = result.catch(() => {});
+      return result;
+    },
+  };
+  value.registration = {
+    active: {state: 'activated', scriptURL: 'https://tydes.io/tydes-push-sw.js'},
+    pushManager: {
+      async getSubscription() {
+        value.calls.push('getSubscription');
+        if (value.getGate) await value.getGate.promise;
+        return value.current;
+      },
+      async subscribe(options) {
+        value.calls.push('subscribe');
+        assert.equal(options.userVisibleOnly, true);
+        assert.equal(options.applicationServerKey.length, 65);
+        if (value.subscribeGate) await value.subscribeGate.promise;
+        if (value.subscribeError) throw value.subscribeError;
+        const number = value.subscriptions.length + 1;
+        const subscription = {
+          endpoint: `https://web.push.apple.com/test-only-${number}`,
+          unsubscribed: false,
+          async unsubscribe() {
+            value.calls.push(`unsubscribe:${number}`);
+            if (value.unsubscribeFails) return false;
+            this.unsubscribed = true;
+            if (value.current === this) value.current = null;
+            return true;
+          },
+          toJSON() { return {endpoint: this.endpoint, keys: {p256dh: 'test-only-public-key', auth: 'test-only-auth'}}; },
+        };
+        value.current = subscription;
+        value.subscriptions.push(subscription);
+        return subscription;
+      },
+    },
+    async getNotifications() { return [{close() { value.closed++; }}]; },
+    async unregister() {
+      value.calls.push('unregister');
+      value.current = null;
+      return true;
+    },
+  };
+  return value;
+}
+
+function bridge(value = world(), options = {}) {
+  const events = new Map();
+  const timers = new Map();
+  let nextTimer = 0;
+  const notification = {
+    permission: options.permission ?? 'granted',
+    requestPermission() {
+      value.calls.push('permission');
+      const permission = options.permissionGate?.promise ?? Promise.resolve(options.permissionResult ?? 'granted');
+      return permission.then((result) => { notification.permission = result; return result; });
+    },
+  };
+  const root = {
+    isSecureContext: options.secure ?? true,
+    matchMedia() { return {matches: options.installed ?? false}; },
+    location: {origin: 'https://tydes.io'},
+    navigator: {
+      userAgent: options.userAgent ?? 'Desktop browser',
+      platform: options.platform ?? 'Linux', maxTouchPoints: options.touchPoints ?? 0,
+      standalone: options.standalone ?? false,
+      locks: options.noLocks ? undefined : value.locks,
+      serviceWorker: {
+        async register(script, config) {
+          value.calls.push('register');
+          assert.equal(script, '/tydes-push-sw.js');
+          assert.equal(config.scope, '/');
+          assert.equal(config.updateViaCache, 'none');
+          return value.registration;
+        },
+        async getRegistration(scope) { assert.equal(scope, '/'); return value.registration; },
+      },
+    },
+    indexedDB: value.indexedDB, PushManager: function () {}, Notification: notification,
+    crypto: {randomUUID}, atob: (input) => Buffer.from(input, 'base64').toString('latin1'),
+    addEventListener(name, callback) { events.set(name, callback); },
+    setTimeout(callback) { timers.set(++nextTimer, callback); return nextTimer; },
+    clearTimeout(id) { timers.delete(id); },
+  };
+  Object.defineProperty(root, 'localStorage', {get() { throw new Error('Credential store must not be read'); }});
+  const context = vm.createContext({window: root, URL, console: new Proxy({}, {get: () => (...args) => value.logs.push(args)})});
+  vm.runInContext(bridgeSource, context, {filename: 'tydes-push.js'});
+  return {
+    api: root.TydesPush, root, value, events,
+    expire() { const active = [...timers.values()]; timers.clear(); active.forEach((callback) => callback()); },
+  };
+}
+
+function worker(value = world()) {
+  const events = new Map();
+  const timers = new Map();
+  let nextTimer = 0;
+  const self = {
+    addEventListener(name, callback) { events.set(name, callback); },
+    location: {origin: 'https://tydes.io'},
+    async skipWaiting() {},
+    registration: {async showNotification(title, options) { value.shown.push({title, options}); }},
+    clients: {
+      async claim() {}, async matchAll() { return value.windows; },
+      async openWindow(url) { value.opened.push(url); },
+    },
+  };
+  const forbidden = () => { throw new Error('Worker must not access network, cache, or credentials'); };
+  const context = vm.createContext({self, indexedDB: value.indexedDB, URL, fetch: forbidden,
+    caches: new Proxy({}, {get: forbidden}), console: new Proxy({}, {get: () => (...args) => value.logs.push(args)}),
+    setTimeout(callback) { timers.set(++nextTimer, callback); return nextTimer; },
+    clearTimeout(id) { timers.delete(id); }});
+  vm.runInContext(workerSource, context, {filename: 'tydes-push-sw.js'});
+  return {
+    events, value,
+    expire() { const active = [...timers.values()]; timers.clear(); active.forEach((callback) => callback()); },
+    async push(payload, text) {
+      let task;
+      events.get('push')({data: {text: () => text ?? JSON.stringify(payload), json: () => payload}, waitUntil(promise) { task = promise; }});
+      await task;
+    },
+    async click(data) {
+      let task;
+      events.get('notificationclick')({notification: {data, close() { value.closed++; }}, waitUntil(promise) { task = promise; }});
+      await task;
+    },
+  };
+}
+
+function payload(generation = GENERATION) {
+  return {notification: {title: 'UNTRUSTED TITLE', body: 'UNTRUSTED BODY'}, data: {
+    type: 'surf_alert', generation, installation_id: 'installation_123456789',
+    user_id: 'user_test', alert_id: 'alert_test', spot_id: 'spot_test', event_id: 'event_test',
+    url: 'https://evil.invalid/steal',
+  }};
+}
+function activate(value, generation = GENERATION) {
+  value.data.set('binding', {generation, phase: 'active', attempt: 'test-only-attempt'});
+}
+
+test('loading the bridge is passive and never reads credentials or requests permission', () => {
+  const harness = bridge();
+  assert.deepEqual(harness.value.calls, []);
+  assert.deepEqual(harness.value.logs, []);
+});
+
+test('plain iPhone Safari is unsupported without installing on Home Screen', async () => {
+  const harness = bridge(undefined, {userAgent: 'iPhone', permission: 'default'});
+  const status = JSON.parse(await harness.api.status());
+  assert.equal(status.supported, false);
+  assert.equal(status.needs_install, true);
+  await assert.rejects(harness.api.enable(PUBLIC_KEY, GENERATION), /push_unsupported/);
+  assert.deepEqual(harness.value.calls, []);
+});
+
+test('desktop-identifying iPad is also install-gated; installed iPhone is supported', async () => {
+  const ipad = bridge(undefined, {platform: 'MacIntel', touchPoints: 5});
+  assert.equal(JSON.parse(await ipad.api.status()).needs_install, true);
+  const iphone = bridge(undefined, {userAgent: 'iPhone', installed: true});
+  assert.equal(JSON.parse(await iphone.api.status()).supported, true);
+});
+
+test('insecure context and absent cross-tab serialization fail closed', async () => {
+  for (const options of [{secure: false}, {noLocks: true}]) {
+    const harness = bridge(undefined, options);
+    assert.equal(JSON.parse(await harness.api.status()).supported, false);
+    assert.deepEqual(harness.value.calls, []);
+  }
+});
+
+test('permission is requested synchronously before any asynchronous enrollment work', async () => {
+  const permissionGate = deferred();
+  const harness = bridge(undefined, {permission: 'default', permissionGate});
+  const result = harness.api.enable(PUBLIC_KEY, GENERATION);
+  assert.deepEqual(harness.value.calls, ['permission']);
+  permissionGate.resolve('granted');
+  const subscription = JSON.parse(await result);
+  assert.equal(subscription.generation, GENERATION);
+  assert.equal(harness.value.calls[0], 'permission');
+});
+
+test('permission denial does not create worker, storage binding or subscription', async () => {
+  const harness = bridge(undefined, {permission: 'default', permissionResult: 'denied'});
+  await assert.rejects(harness.api.enable(PUBLIC_KEY, GENERATION), /push_permission_denied/);
+  assert.deepEqual(harness.value.calls, ['permission']);
+});
+
+test('automatic resume cannot prompt when permission changes after the status check', async () => {
+  const harness = bridge();
+  const status = JSON.parse(await harness.api.status());
+  assert.equal(status.permission, 'granted');
+  harness.value.calls.length = 0;
+  harness.root.Notification.permission = 'default';
+  await assert.rejects(harness.api.enable(PUBLIC_KEY, GENERATION, false), /push_permission_denied/);
+  assert.deepEqual(harness.value.calls, []);
+  assert.deepEqual(harness.value.logs, []);
+});
+
+test('automatic resume with already granted permission enrolls without prompting', async () => {
+  const harness = bridge();
+  await harness.api.enable(PUBLIC_KEY, GENERATION, false);
+  await harness.api.bind(GENERATION);
+  assert.equal(harness.value.calls.includes('permission'), false);
+  assert.equal(harness.value.data.get('binding').phase, 'active');
+});
+
+test('invalid generation or public key is rejected before a permission prompt', async () => {
+  const harness = bridge(undefined, {permission: 'default'});
+  await assert.rejects(harness.api.enable(PUBLIC_KEY, 'invalid'), /push_binding_invalid/);
+  assert.throws(() => harness.api.enable('invalid', GENERATION), /push_key_unavailable/);
+  assert.deepEqual(harness.value.calls, []);
+});
+
+test('subscription is not enabled until the matching authenticated bind completes', async () => {
+  const harness = bridge();
+  await assert.rejects(harness.api.bind(GENERATION), /push_binding_invalid/);
+  await harness.api.enable(PUBLIC_KEY, GENERATION);
+  const pending = JSON.parse(await harness.api.status());
+  assert.equal(pending.enabled, false);
+  assert.equal(pending.generation, null);
+  await harness.api.bind(GENERATION);
+  const active = JSON.parse(await harness.api.status());
+  assert.equal(active.enabled, true);
+  assert.equal(active.generation, GENERATION);
+  assert.equal('endpoint' in active, false);
+  assert.equal('keys' in active, false);
+  await assert.rejects(harness.api.bind(GENERATION), /push_binding_invalid/);
+});
+
+test('disable clears binding, closes notifications and unsubscribes', async () => {
+  const harness = bridge();
+  await harness.api.enable(PUBLIC_KEY, GENERATION);
+  await harness.api.bind(GENERATION);
+  await harness.api.disable();
+  assert.equal(harness.value.data.has('binding'), false);
+  assert.equal(harness.value.current, null);
+  assert.equal(harness.value.closed, 1);
+  await assert.rejects(harness.api.bind(GENERATION), /push_binding_invalid/);
+});
+
+test('auth-boundary disable safely no-ops only when service workers are unavailable', async () => {
+  const harness = bridge();
+  delete harness.root.navigator.serviceWorker;
+  delete harness.root.indexedDB;
+  await harness.api.disable();
+  assert.deepEqual(harness.value.calls, []);
+  assert.deepEqual(harness.value.logs, []);
+});
+
+test('IDB failure cannot skip browser unsubscribe or notification dismissal', async () => {
+  const harness = bridge();
+  await harness.api.enable(PUBLIC_KEY, GENERATION);
+  await harness.api.bind(GENERATION);
+  harness.value.idbError = true;
+  await assert.rejects(harness.api.disable(), /push_storage_unavailable/);
+  assert.equal(harness.value.current, null);
+  assert.equal(harness.value.closed, 1);
+});
+
+test('a hung IDB request times out without skipping browser unsubscribe', async () => {
+  const harness = bridge();
+  await harness.api.enable(PUBLIC_KEY, GENERATION);
+  await harness.api.bind(GENERATION);
+  harness.value.openGate = deferred();
+  const disabled = harness.api.disable();
+  const rejected = assert.rejects(disabled, /push_storage_unavailable/);
+  await tick();
+  harness.expire();
+  await rejected;
+  assert.equal(harness.value.current, null);
+  harness.value.openGate.resolve();
+  await tick(); await tick();
+});
+
+test('late blocked cleanup cannot delete a newer account binding', async () => {
+  const harness = bridge();
+  await harness.api.enable(PUBLIC_KEY, OLD_GENERATION);
+  await harness.api.bind(OLD_GENERATION);
+  const gate = harness.value.openGate = deferred();
+  harness.value.openBlocked = true;
+  await assert.rejects(harness.api.disable(), /push_storage_unavailable/);
+  harness.value.openGate = null;
+  harness.value.openBlocked = false;
+  await harness.api.enable(PUBLIC_KEY, GENERATION);
+  await harness.api.bind(GENERATION);
+  gate.resolve();
+  await tick(); await tick();
+  assert.equal(harness.value.data.get('binding').generation, GENERATION);
+  assert.equal(harness.value.data.get('binding').phase, 'active');
+});
+
+test('failed unsubscribe unregisters only this push worker, never a foreign worker', async () => {
+  for (const own of [true, false]) {
+    const harness = bridge();
+    await harness.api.enable(PUBLIC_KEY, GENERATION);
+    harness.value.unsubscribeFails = true;
+    if (!own) harness.value.registration.active.scriptURL = 'https://tydes.io/another-worker.js';
+    if (own) await harness.api.disable();
+    else await assert.rejects(harness.api.disable(), /push_unsubscribe_failed/);
+    assert.equal(harness.value.calls.includes('unregister'), own);
+  }
+});
+
+test('an in-flight bind cannot revive a generation after account disable', async () => {
+  const harness = bridge();
+  await harness.api.enable(PUBLIC_KEY, GENERATION);
+  harness.value.openGate = deferred();
+  const binding = harness.api.bind(GENERATION);
+  const rejected = assert.rejects(binding, /push_account_changed/);
+  await until(() => harness.value.calls.filter((item) => item === 'idb').length >= 2);
+  const disabled = harness.api.disable();
+  harness.value.openGate.resolve();
+  await rejected;
+  await disabled;
+  assert.equal(harness.value.data.has('binding'), false);
+  assert.equal(harness.value.current, null);
+});
+
+test('late old subscribe is disposed before a newer account can subscribe', async () => {
+  const harness = bridge();
+  const gate = harness.value.subscribeGate = deferred();
+  const old = harness.api.enable(PUBLIC_KEY, OLD_GENERATION);
+  const rejected = assert.rejects(old, /push_account_changed/);
+  await until(() => harness.value.calls.includes('subscribe'));
+  const disabled = harness.api.disable();
+  const next = harness.api.enable(PUBLIC_KEY, GENERATION);
+  gate.resolve();
+  await rejected;
+  await disabled;
+  await next;
+  await harness.api.bind(GENERATION);
+  assert.equal(harness.value.subscriptions.length, 2);
+  assert.equal(harness.value.subscriptions[0].unsubscribed, true);
+  assert.equal(harness.value.subscriptions[1].unsubscribed, false);
+  assert.equal(harness.value.data.get('binding').generation, GENERATION);
+});
+
+test('another tab enrolling invalidates a stale first-tab bind atomically', async () => {
+  const shared = world();
+  const first = bridge(shared), second = bridge(shared);
+  await first.api.enable(PUBLIC_KEY, OLD_GENERATION);
+  await second.api.enable(PUBLIC_KEY, GENERATION);
+  await assert.rejects(first.api.bind(OLD_GENERATION), /push_(account_changed|binding_invalid)/);
+  await second.api.bind(GENERATION);
+  assert.equal(shared.current, shared.subscriptions[1]);
+  assert.equal(shared.current.unsubscribed, false);
+  assert.equal(shared.data.get('binding').generation, GENERATION);
+});
+
+test('permission resolving after an enrollment timeout cannot create a subscription', async () => {
+  const permissionGate = deferred();
+  const harness = bridge(undefined, {permission: 'default', permissionGate});
+  const result = harness.api.enable(PUBLIC_KEY, GENERATION);
+  const rejected = assert.rejects(result, /push_setup_timeout/);
+  harness.expire();
+  await rejected;
+  permissionGate.resolve('granted');
+  await tick(); await tick();
+  assert.deepEqual(harness.value.calls, ['permission']);
+  assert.equal(harness.value.data.has('binding'), false);
+});
+
+test('late browser subscribe after a deadline is cleaned while the global lock stays held', async () => {
+  const harness = bridge();
+  harness.value.subscribeGate = deferred();
+  const result = harness.api.enable(PUBLIC_KEY, OLD_GENERATION);
+  const rejected = assert.rejects(result, /push_setup_timeout/);
+  await until(() => harness.value.calls.includes('subscribe'));
+  harness.expire();
+  await rejected;
+  const next = harness.api.enable(PUBLIC_KEY, GENERATION);
+  harness.value.subscribeGate.resolve();
+  await next;
+  await harness.api.bind(GENERATION);
+  assert.equal(harness.value.subscriptions[0].unsubscribed, true);
+  assert.equal(harness.value.subscriptions[1].unsubscribed, false);
+});
+
+test('account-boundary storage events disable without reading any token value', async () => {
+  const harness = bridge();
+  await harness.api.enable(PUBLIC_KEY, GENERATION);
+  await harness.api.bind(GENERATION);
+  harness.events.get('storage')({key: 'tydes_access_token', get newValue() { throw new Error('Must not read token'); }});
+  await tick();
+  await harness.value.lockTail;
+  assert.equal(harness.value.data.has('binding'), false);
+  assert.equal(harness.value.current, null);
+  assert.deepEqual(harness.value.logs, []);
+});
+
+test('provider error messages are sanitized and never logged', async () => {
+  const harness = bridge();
+  harness.value.subscribeError = new Error('SECRET ENDPOINT AND KEY');
+  await assert.rejects(harness.api.enable(PUBLIC_KEY, GENERATION), (error) => error.message === 'push_setup_failed');
+  assert.deepEqual(harness.value.logs, []);
+  assert.equal(harness.value.data.has('binding'), false);
+});
+
+test('worker has no fetch handler, no network/cache access, and ignores injected presentation fields', async () => {
+  const harness = worker();
+  activate(harness.value);
+  await harness.push(payload());
+  assert.equal(harness.events.has('fetch'), false);
+  assert.equal(harness.value.shown.length, 1);
+  const notification = harness.value.shown[0];
+  assert.equal(notification.title, 'TYDES surf alert');
+  assert.equal(notification.options.body, 'Conditions match one of your surf alerts. Open TYDES to review.');
+  assert.equal(notification.options.icon, '/icons/tydes-app-192.png');
+  assert.equal(notification.options.renotify, false);
+  assert.equal(JSON.stringify(notification).includes('UNTRUSTED'), false);
+  assert.equal(JSON.stringify(notification).includes('evil.invalid'), false);
+  assert.equal(JSON.stringify(notification).includes('user_test'), false);
+  assert.deepEqual(harness.value.logs, []);
+});
+
+test('stale or not-yet-confirmed bindings never display', async () => {
+  const harness = worker();
+  activate(harness.value, OLD_GENERATION);
+  await harness.push(payload());
+  harness.value.data.set('binding', {generation: GENERATION, phase: 'pending'});
+  await harness.push(payload());
+  harness.value.data.delete('binding');
+  await harness.push(payload());
+  assert.equal(harness.value.shown.length, 0);
+});
+
+test('worker IDB open and transaction failures fail closed', async () => {
+  for (const field of ['idbError', 'transactionError']) {
+    const harness = worker();
+    activate(harness.value);
+    harness.value[field] = true;
+    await harness.push(payload());
+    assert.equal(harness.value.shown.length, 0);
+  }
+});
+
+test('blocked worker storage fails closed even if the old open request later succeeds', async () => {
+  const harness = worker();
+  activate(harness.value);
+  harness.value.openBlocked = true;
+  const gate = harness.value.openGate = deferred();
+  await harness.push(payload());
+  gate.resolve();
+  await tick(); await tick();
+  assert.equal(harness.value.shown.length, 0);
+});
+
+test('unresolved worker storage is bounded and cannot display after its deadline', async () => {
+  const harness = worker();
+  activate(harness.value);
+  const gate = harness.value.openGate = deferred();
+  const pushing = harness.push(payload());
+  await tick();
+  harness.expire();
+  await pushing;
+  gate.resolve();
+  await tick(); await tick();
+  assert.equal(harness.value.shown.length, 0);
+});
+
+test('worker rejects malformed, oversized and identifier-injection payloads', async () => {
+  const harness = worker();
+  activate(harness.value);
+  for (const value of [null, {}, {data: {...payload().data, spot_id: '<script>'}}, {data: {...payload().data, generation: 'bad'}}]) {
+    await harness.push(value);
+  }
+  await harness.push(payload(), 'x'.repeat(4097));
+  assert.equal(harness.value.shown.length, 0);
+});
+
+test('notification taps use the fixed same-origin Alerts route, ignoring payload URL', async () => {
+  const harness = worker();
+  activate(harness.value);
+  await harness.click({generation: GENERATION, url: 'https://evil.invalid/steal'});
+  assert.deepEqual(harness.value.opened, ['https://tydes.io/#/alerts']);
+  assert.equal(harness.value.closed, 1);
+});
+
+test('notification tap navigates/focuses only a same-origin existing window', async () => {
+  const harness = worker();
+  activate(harness.value);
+  harness.value.windows = [
+    {url: 'https://evil.invalid', navigate() { throw new Error('Cross-origin navigation forbidden'); }},
+    {url: 'https://tydes.io/#/feed', async navigate(url) { harness.value.navigated.push(url); }, async focus() { harness.value.focused.push(true); }},
+  ];
+  await harness.click({generation: GENERATION, url: 'javascript:alert(1)'});
+  assert.deepEqual(harness.value.navigated, ['https://tydes.io/#/alerts']);
+  assert.deepEqual(harness.value.focused, [true]);
+  assert.deepEqual(harness.value.opened, []);
+});
+
+test('stale, pending, or missing bindings cannot navigate after notification tap', async () => {
+  const harness = worker();
+  activate(harness.value, OLD_GENERATION);
+  await harness.click({generation: GENERATION});
+  harness.value.data.set('binding', {generation: GENERATION, phase: 'pending'});
+  await harness.click({generation: GENERATION});
+  harness.value.data.delete('binding');
+  await harness.click({generation: GENERATION});
+  assert.deepEqual(harness.value.opened, []);
+  assert.deepEqual(harness.value.navigated, []);
+});

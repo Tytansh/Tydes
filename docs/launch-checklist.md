@@ -72,6 +72,15 @@ Use this as the working launch list before TestFlight and App Store review.
 - Create one reviewer account in Tydes and include it in App Review Notes.
 - Run a fresh install test on a real iPhone.
 - Test signup, login, reset password, delete account, premium purchase, Restore Purchases, posting, events, DMs, reports, blocks, map, forecasts, tides, and media uploads.
+- Closed-app surf alerts must remain disabled until Web Push/APNs credentials,
+  Apple's existing app capability/provisioning, and physical-device delivery
+  checks are complete. Follow [native setup](../apps/mobile_flutter/ios/README-push.md)
+  and the backend operator gates in the repository README. Simulator compilation
+  and provider acceptance do not prove delivery. Test permission revocation,
+  logout, account switching, stale notifications and notification-tap routing.
+- Measure server alert-evaluation delay under the intended user/alert load
+  before advertising timely closed-app alerts; the conservative worker budgets
+  are not proof that every saved alert can be checked promptly at launch scale.
 
 ## Before App Store submission
 

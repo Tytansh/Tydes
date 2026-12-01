@@ -1,0 +1,793 @@
+import 'dart:async';
+
+import 'package:dio/dio.dart';
+import 'package:flutter/foundation.dart';
+import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
+import 'package:flutter_riverpod/flutter_riverpod.dart';
+import 'package:flutter_test/flutter_test.dart';
+import 'package:mobile_flutter/core/network/api_models.dart';
+import 'package:mobile_flutter/core/network/demo_persistence.dart';
+import 'package:mobile_flutter/core/network/demo_seed.dart';
+import 'package:mobile_flutter/core/network/surf_repository.dart';
+import 'package:mobile_flutter/core/notifications/push_models.dart';
+import 'package:mobile_flutter/core/notifications/push_preference_store.dart';
+import 'package:mobile_flutter/core/notifications/remote_push_coordinator.dart';
+import 'package:mobile_flutter/core/notifications/remote_push_feature.dart';
+
+class _MemoryStore extends PushPreferenceStore {
+  String? value;
+  bool failSave = false;
+  bool failLoad = false;
+  int loads = 0;
+  Completer<String?>? blockedLoad;
+  Completer<void>? blockedSave;
+  @override
+  Future<String?> load() async {
+    loads++;
+    if (failLoad) throw StateError('storage blocked');
+    if (blockedLoad != null) return blockedLoad!.future;
+    return value;
+  }
+
+  @override
+  Future<void> save(String raw) async {
+    await blockedSave?.future;
+    if (failSave) throw StateError('storage blocked');
+    value = raw;
+  }
+
+  @override
+  Future<void> clear() async => value = null;
+}
+
+class _Repository extends SurfRepository {
+  _Repository() : super(Dio(), DemoPersistence());
+  bool delivery = true;
+  bool rejectRegistration = false;
+  bool rejectDelete = false;
+  int configurations = 0;
+  final registrations = <Map<String, dynamic>>[];
+  final deletions = <String>[];
+  Future<String>? pendingRegistration;
+  @override
+  Future<Map<String, dynamic>> fetchPushConfiguration() async {
+    configurations++;
+    return {
+      'delivery_enabled': delivery,
+      'web': {'configured': true, 'public_key': 'public_key'},
+      'apns': {'configured': true},
+    };
+  }
+
+  @override
+  Future<String> registerPushSubscription(Map<String, dynamic> payload) async {
+    registrations.add(payload);
+    if (rejectRegistration) throw StateError('server unavailable');
+    return pendingRegistration ?? 'push_${registrations.length}';
+  }
+
+  @override
+  Future<void> deletePushSubscription(String id) async {
+    deletions.add(id);
+    if (rejectDelete) throw StateError('server unavailable');
+  }
+}
+
+class _Platform implements PushPlatform {
+  @override
+  String name = 'web';
+  PushPlatformStatus statusValue = const PushPlatformStatus(
+    supported: true,
+    permission: 'default',
+  );
+  final events = StreamController<Map<String, String>>.broadcast();
+  final rotations = StreamController<Map<String, dynamic>>.broadcast();
+  final enables = <bool>[];
+  int disables = 0;
+  int binds = 0;
+  bool failDisable = false;
+  String? bound;
+  Future<Map<String, dynamic>?>? pendingEnable;
+  Future<Map<String, String>?> Function()? initial;
+  Map<String, String>? coldStart;
+  @override
+  Future<PushPlatformStatus> status() async => statusValue;
+  @override
+  Future<Map<String, dynamic>?> enable(
+    String? key,
+    String generation, {
+    bool mayPrompt = true,
+  }) {
+    enables.add(mayPrompt);
+    return pendingEnable ??
+        Future.value({
+          'endpoint': 'https://push.example.invalid/token',
+          'keys': {'p256dh': 'public', 'auth': 'private'},
+        });
+  }
+
+  @override
+  Future<void> bind(String generation) async {
+    binds++;
+    bound = generation;
+  }
+
+  @override
+  Future<void> disable() async {
+    disables++;
+    if (failDisable) throw StateError('platform unavailable');
+    bound = null;
+  }
+
+  @override
+  Stream<Map<String, String>> get opened => events.stream;
+  @override
+  Stream<Map<String, dynamic>> get tokenChanges => rotations.stream;
+  @override
+  Future<Map<String, String>?> takeInitialNotification() async =>
+      initial != null ? initial!() : coldStart;
+  @override
+  Future<void> dispose() async {
+    await events.close();
+    await rotations.close();
+  }
+}
+
+class _Fixture {
+  _Fixture() {
+    controller = RemotePushController(
+      repository: repository,
+      platform: platform,
+      store: store,
+      currentProfile: () => profile,
+      sessionRevision: () => revision,
+      onRegistered: (value) => registeredAccount = value,
+      onOpenAlerts: () => opens++,
+    );
+  }
+  final repository = _Repository();
+  final platform = _Platform();
+  final store = _MemoryStore();
+  UserProfile? profile = DemoSeed.me.copyWith(
+    id: 'account_a',
+    emailVerified: true,
+  );
+  int revision = 0;
+  String? registeredAccount;
+  int opens = 0;
+  late RemotePushController controller;
+  Future<void> ready() async {
+    await controller.syncAccount(profile, revision);
+    await controller.prepare();
+  }
+
+  Future<void> enroll() async {
+    await ready();
+    await controller.enable();
+  }
+
+  PushOptInRecord get record => PushOptInRecord.decode(store.value)!;
+  Future<void> dispose() => controller.dispose();
+}
+
+Map<String, String> _open(PushOptInRecord record, {String event = 'event_1'}) =>
+    {
+      'type': 'surf_alert',
+      'user_id': record.accountId,
+      'alert_id': 'alert_1',
+      'spot_id': 'bondi',
+      'event_id': event,
+      'installation_id': record.installationId,
+      'generation': record.generation,
+    };
+
+class _Runtime implements RemotePushRuntime {
+  int syncs = 0;
+  int ends = 0;
+  bool failEnd = false;
+  bool disposed = false;
+  @override
+  Future<void> syncAccount(UserProfile? profile, int sessionRevision) async {
+    syncs++;
+  }
+
+  @override
+  Future<void> beforeSessionEnds() async {
+    ends++;
+    if (failEnd) throw StateError('worker cleanup failed');
+  }
+
+  @override
+  Future<void> showSettings(BuildContext context) async {}
+  @override
+  Future<void> dispose() async {
+    disposed = true;
+  }
+}
+
+void main() {
+  TestWidgetsFlutterBinding.ensureInitialized();
+
+  test(
+    'server-off and permission-denied rechecks pause confirmed delivery without deleting alerts',
+    () async {
+      final f = _Fixture();
+      addTearDown(f.dispose);
+      await f.enroll();
+      final before = f.store.value;
+      f.repository.delivery = false;
+      await f.controller.prepare();
+      expect(f.controller.registered, isFalse);
+      expect(f.registeredAccount, isNull);
+      expect(f.controller.summary, 'Not available yet');
+      expect(f.store.value, before);
+      expect(f.repository.deletions, isEmpty);
+      f.repository.delivery = true;
+      await f.controller.prepare();
+      await f.controller.enable();
+      expect(f.controller.registered, isTrue);
+      f.platform.statusValue = const PushPlatformStatus(
+        supported: true,
+        permission: 'denied',
+      );
+      await f.controller.prepare();
+      expect(f.controller.registered, isFalse);
+      expect(f.controller.summary, 'Blocked in device settings');
+    },
+  );
+
+  test(
+    'unavailable opt-in storage with no loaded runtime cannot block ordinary auth changes',
+    () async {
+      final store = _MemoryStore()..failLoad = true;
+      var loads = 0;
+      final provider = Provider(
+        (ref) => RemotePushCoordinator(
+          ref,
+          store,
+          loadFeature: () async {
+            loads++;
+          },
+          runtimeFactory: () => _Runtime(),
+        ),
+      );
+      final container = ProviderContainer();
+      addTearDown(container.dispose);
+      final coordinator = container.read(provider);
+      addTearDown(coordinator.dispose);
+      await coordinator.beforeSessionEnds();
+      expect(loads, 0);
+    },
+  );
+
+  test('stalled opt-in metadata is bounded and read only once', () async {
+    final store = _MemoryStore()..blockedLoad = Completer<String?>();
+    var featureLoads = 0;
+    final provider = Provider(
+      (ref) => RemotePushCoordinator(
+        ref,
+        store,
+        loadFeature: () async {
+          featureLoads++;
+        },
+        runtimeFactory: () => _Runtime(),
+      ),
+    );
+    final container = ProviderContainer();
+    addTearDown(container.dispose);
+    final coordinator = container.read(provider);
+    addTearDown(coordinator.dispose);
+    await Future.wait([
+      coordinator.syncAccount(DemoSeed.me, 0),
+      coordinator.beforeSessionEnds(),
+    ]);
+    await coordinator.beforeSessionEnds();
+    expect(store.loads, 1);
+    expect(featureLoads, 0);
+    store.blockedLoad!.complete(null);
+  });
+
+  test('fresh web metadata sees opt-in created by another tab', () async {
+    final store = _MemoryStore();
+    final runtime = _Runtime();
+    final provider = Provider(
+      (ref) => RemotePushCoordinator(
+        ref,
+        store,
+        cacheInitialPreference: false,
+        loadFeature: () async {},
+        runtimeFactory: () => runtime,
+      ),
+    );
+    final container = ProviderContainer();
+    addTearDown(container.dispose);
+    final coordinator = container.read(provider);
+    addTearDown(coordinator.dispose);
+    await coordinator.syncAccount(DemoSeed.me, 0);
+    store.value = 'external opt-in';
+    await coordinator.beforeSessionEnds();
+    expect(store.loads, 2);
+    expect(runtime.ends, 1);
+  });
+
+  test(
+    'web credential boundaries always clear independent worker bindings',
+    () async {
+      for (final metadata in [null, 'malformed', '']) {
+        final store = _MemoryStore()..value = metadata;
+        final runtime = _Runtime();
+        final provider = Provider(
+          (ref) => RemotePushCoordinator(
+            ref,
+            store,
+            web: true,
+            cacheInitialPreference: false,
+            loadFeature: () async {},
+            runtimeFactory: () => runtime,
+          ),
+        );
+        final container = ProviderContainer();
+        final coordinator = container.read(provider);
+        await coordinator.beforeSessionEnds();
+        expect(runtime.ends, 1);
+        runtime.failEnd = true;
+        await expectLater(coordinator.beforeSessionEnds(), throwsStateError);
+        await coordinator.dispose();
+        container.dispose();
+      }
+    },
+  );
+
+  test(
+    'iOS absent or unreadable metadata never bypasses APNs cleanup',
+    () async {
+      debugDefaultTargetPlatformOverride = TargetPlatform.iOS;
+      addTearDown(() => debugDefaultTargetPlatformOverride = null);
+      const channel = MethodChannel('io.tydes/remote_notifications');
+      final calls = <String>[];
+      TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
+          .setMockMethodCallHandler(channel, (call) async {
+            calls.add(call.method);
+            return null;
+          });
+      addTearDown(
+        () => TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
+            .setMockMethodCallHandler(channel, null),
+      );
+      final store = _MemoryStore();
+      final provider = Provider(
+        (ref) =>
+            RemotePushCoordinator(ref, store, cacheInitialPreference: false),
+      );
+      final container = ProviderContainer();
+      addTearDown(container.dispose);
+      final coordinator = container.read(provider);
+      addTearDown(coordinator.dispose);
+      await coordinator.beforeSessionEnds();
+      expect(calls, ['unregister']);
+      store.failLoad = true;
+      await coordinator.beforeSessionEnds();
+      expect(calls, ['unregister', 'unregister']);
+      TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
+          .setMockMethodCallHandler(channel, (call) async {
+            throw PlatformException(code: 'cleanup-failed');
+          });
+      await expectLater(
+        coordinator.beforeSessionEnds(),
+        throwsA(isA<PlatformException>()),
+      );
+    },
+  );
+
+  test('desktop does not need Home Screen installation; iPhone does', () {
+    expect(
+      PushPlatformStatus.fromWeb({
+        'supported': true,
+        'installed': false,
+        'needs_install': false,
+      }).installed,
+      isTrue,
+    );
+    expect(
+      PushPlatformStatus.fromWeb({
+        'supported': false,
+        'installed': false,
+        'needs_install': true,
+      }).installed,
+      isFalse,
+    );
+  });
+
+  test(
+    'normal account startup with no opt-in never fetches config or prompts',
+    () async {
+      final f = _Fixture();
+      addTearDown(f.dispose);
+      await f.controller.syncAccount(f.profile, f.revision);
+      expect(f.repository.configurations, 0);
+      expect(f.platform.enables, isEmpty);
+      expect(f.controller.registered, isFalse);
+    },
+  );
+
+  test(
+    'server disabled and OS permission granted is not a delivery success',
+    () async {
+      final f = _Fixture();
+      addTearDown(f.dispose);
+      f.repository.delivery = false;
+      f.platform.statusValue = const PushPlatformStatus(
+        supported: true,
+        permission: 'granted',
+      );
+      await f.ready();
+      await f.controller.enable();
+      expect(f.controller.summary, 'Not available yet');
+      expect(f.controller.canEnable, isFalse);
+      expect(f.registeredAccount, isNull);
+      expect(f.platform.enables, isEmpty);
+    },
+  );
+
+  test('denied permission cannot register or claim enabled', () async {
+    final f = _Fixture();
+    addTearDown(f.dispose);
+    f.platform.statusValue = const PushPlatformStatus(
+      supported: true,
+      permission: 'denied',
+    );
+    await f.ready();
+    await f.controller.enable();
+    expect(f.platform.enables, isEmpty);
+    expect(f.repository.registrations, isEmpty);
+    expect(f.controller.summary, 'Blocked in device settings');
+  });
+
+  test(
+    'server failure rolls back local setup and preserves truthful off state',
+    () async {
+      final f = _Fixture();
+      addTearDown(f.dispose);
+      f.repository.rejectRegistration = true;
+      await f.enroll();
+      expect(f.platform.binds, 0);
+      expect(f.controller.registered, isFalse);
+      expect(f.store.value, isNull);
+      expect(f.controller.message, contains('not completed'));
+    },
+  );
+
+  test(
+    'only server confirmation plus binding plus stored preference enables delivery',
+    () async {
+      final f = _Fixture();
+      addTearDown(f.dispose);
+      await f.enroll();
+      expect(f.controller.registered, isTrue);
+      expect(f.registeredAccount, 'account_a');
+      expect(f.platform.binds, 1);
+      expect(f.record.accountId, 'account_a');
+      expect(f.store.value, isNot(contains('endpoint')));
+      expect(f.store.value, isNot(contains('private')));
+      expect(f.store.value, isNot(contains('token')));
+    },
+  );
+
+  test(
+    'storage failure does not leave a confirmed-looking enrollment',
+    () async {
+      final f = _Fixture();
+      addTearDown(f.dispose);
+      f.store.failSave = true;
+      await f.enroll();
+      expect(f.controller.registered, isFalse);
+      expect(f.platform.bound, isNull);
+      expect(f.repository.deletions, ['push_1']);
+    },
+  );
+
+  test('late permission result from A never registers or binds as B', () async {
+    final f = _Fixture();
+    addTearDown(f.dispose);
+    final pending = Completer<Map<String, dynamic>?>();
+    f.platform.pendingEnable = pending.future;
+    await f.ready();
+    final first = f.controller.enable();
+    f.profile = f.profile!.copyWith(id: 'account_b');
+    f.revision++;
+    await f.controller.syncAccount(f.profile, f.revision);
+    pending.complete({
+      'endpoint': 'https://old.invalid',
+      'keys': {'p256dh': 'old', 'auth': 'old'},
+    });
+    await first;
+    expect(f.repository.registrations, isEmpty);
+    expect(f.platform.binds, 0);
+    expect(f.store.value, isNull);
+  });
+
+  test('late A startup cannot disable an already enrolled B', () async {
+    final f = _Fixture();
+    addTearDown(f.dispose);
+    final initial = Completer<Map<String, String>?>();
+    f.store.value = const PushOptInRecord(
+      accountId: 'account_a',
+      registrationId: 'push_previous',
+      installationId: 'installation_0001',
+      generation: 'generation_000001',
+    ).encode();
+    var reads = 0;
+    f.platform.initial = () =>
+        reads++ == 0 ? initial.future : Future.value(null);
+    final first = f.controller.syncAccount(f.profile, f.revision);
+    await Future<void>.delayed(Duration.zero);
+    f.profile = f.profile!.copyWith(id: 'account_b');
+    f.revision++;
+    await f.controller.syncAccount(f.profile, f.revision);
+    await f.controller.prepare();
+    await f.controller.enable();
+    final binding = f.platform.bound;
+    initial.complete(null);
+    await first;
+    expect(f.platform.disables, 1);
+    expect(f.platform.bound, binding);
+    expect(f.controller.registered, isTrue);
+    expect(f.record.accountId, 'account_b');
+  });
+
+  test(
+    'logout clears binding before revocation and does not persist an old late write',
+    () async {
+      final f = _Fixture();
+      addTearDown(f.dispose);
+      await f.ready();
+      final blocked = Completer<void>();
+      f.store.blockedSave = blocked;
+      final enrollment = f.controller.enable();
+      await Future<void>.delayed(Duration.zero);
+      final logout = f.controller.beforeSessionEnds();
+      blocked.complete();
+      await enrollment;
+      await logout;
+      expect(f.platform.bound, isNull);
+      expect(f.store.value, isNull);
+      expect(f.registeredAccount, isNull);
+    },
+  );
+
+  test(
+    'old-account and old-generation taps are ignored; valid event opens once',
+    () async {
+      final f = _Fixture();
+      addTearDown(f.dispose);
+      await f.enroll();
+      final valid = _open(f.record);
+      f.platform.events.add({...valid, 'user_id': 'account_b'});
+      f.platform.events.add({...valid, 'generation': 'wrong_generation'});
+      f.platform.events.add(valid);
+      f.platform.events.add(valid);
+      await Future<void>.delayed(Duration.zero);
+      expect(f.opens, 1);
+    },
+  );
+
+  test(
+    'stored opt-in with granted permission restores without prompting',
+    () async {
+      final f = _Fixture();
+      addTearDown(f.dispose);
+      const record = PushOptInRecord(
+        accountId: 'account_a',
+        registrationId: 'push_previous',
+        installationId: 'installation_0001',
+        generation: 'generation_000001',
+      );
+      f.store.value = record.encode();
+      f.platform.statusValue = const PushPlatformStatus(
+        supported: true,
+        permission: 'granted',
+      );
+      f.platform.coldStart = _open(record);
+      await f.controller.syncAccount(f.profile, f.revision);
+      expect(f.platform.enables, [false]);
+      expect(f.controller.registered, isTrue);
+      expect(f.opens, 1);
+      expect(f.record.generation, isNot(record.generation));
+    },
+  );
+
+  test('another account never inherits a saved opt-in', () async {
+    final f = _Fixture();
+    addTearDown(f.dispose);
+    f.store.value = const PushOptInRecord(
+      accountId: 'account_b',
+      registrationId: 'push_previous',
+      installationId: 'installation_0001',
+      generation: 'generation_000001',
+    ).encode();
+    f.platform.statusValue = const PushPlatformStatus(
+      supported: true,
+      permission: 'granted',
+    );
+    await f.controller.syncAccount(f.profile, f.revision);
+    expect(f.platform.enables, isEmpty);
+    expect(f.repository.configurations, 0);
+    expect(f.store.value, isNull);
+  });
+
+  test(
+    'server removal failure says device off but does not invent confirmed removal',
+    () async {
+      final f = _Fixture();
+      addTearDown(f.dispose);
+      await f.enroll();
+      f.repository.rejectDelete = true;
+      await f.controller.disable();
+      expect(f.controller.registered, isFalse);
+      expect(f.platform.bound, isNull);
+      expect(f.store.value, isNull);
+      expect(f.controller.message, contains('could not be confirmed'));
+    },
+  );
+
+  test('deferred feature load failure can be retried', () async {
+    final store = _MemoryStore()..value = 'opted in';
+    final runtime = _Runtime();
+    var loads = 0;
+    final provider = Provider(
+      (ref) => RemotePushCoordinator(
+        ref,
+        store,
+        loadFeature: () async {
+          if (++loads == 1) throw StateError('offline');
+        },
+        runtimeFactory: () => runtime,
+      ),
+    );
+    final container = ProviderContainer();
+    addTearDown(container.dispose);
+    final coordinator = container.read(provider);
+    addTearDown(coordinator.dispose);
+    await coordinator.syncAccount(DemoSeed.me, 0);
+    await coordinator.syncAccount(DemoSeed.me, 0);
+    expect(loads, 2);
+    expect(runtime.syncs, 1);
+  });
+
+  test('synchronous deferred loader failure can also be retried', () async {
+    final store = _MemoryStore()..value = 'opted in';
+    final runtime = _Runtime();
+    var loads = 0;
+    final provider = Provider(
+      (ref) => RemotePushCoordinator(
+        ref,
+        store,
+        loadFeature: () {
+          if (++loads == 1) throw StateError('synchronous offline');
+          return Future.value();
+        },
+        runtimeFactory: () => runtime,
+      ),
+    );
+    final container = ProviderContainer();
+    addTearDown(container.dispose);
+    final coordinator = container.read(provider);
+    addTearDown(coordinator.dispose);
+    await coordinator.syncAccount(DemoSeed.me, 0);
+    await coordinator.syncAccount(DemoSeed.me, 0);
+    expect(loads, 2);
+    expect(runtime.syncs, 1);
+  });
+
+  test(
+    'merely viewing unavailable push settings does not break ordinary logout',
+    () async {
+      final f = _Fixture();
+      addTearDown(f.dispose);
+      await f.ready();
+      f.platform.statusValue = const PushPlatformStatus(
+        supported: false,
+        permission: 'default',
+      );
+      await f.controller.beforeSessionEnds();
+      expect(f.repository.registrations, isEmpty);
+      expect(f.registeredAccount, isNull);
+    },
+  );
+
+  test(
+    'empty web preference does not swallow worker cleanup failures',
+    () async {
+      final f = _Fixture();
+      addTearDown(f.dispose);
+      await f.ready();
+      f.platform.failDisable = true;
+      await expectLater(f.controller.beforeSessionEnds(), throwsStateError);
+      expect(f.repository.registrations, isEmpty);
+    },
+  );
+
+  test(
+    'loaded runtime fails closed on unknown metadata and cleanup failure',
+    () async {
+      final f = _Fixture();
+      addTearDown(f.dispose);
+      await f.ready();
+      f.store.failLoad = true;
+      f.platform.failDisable = true;
+      await expectLater(f.controller.beforeSessionEnds(), throwsStateError);
+      expect(f.repository.registrations, isEmpty);
+      expect(f.registeredAccount, isNull);
+    },
+  );
+
+  test(
+    'failed device cleanup still blocks logout when an enrollment may exist',
+    () async {
+      final f = _Fixture();
+      addTearDown(f.dispose);
+      await f.enroll();
+      f.platform.failDisable = true;
+      await expectLater(f.controller.beforeSessionEnds(), throwsStateError);
+      expect(f.store.value, isNotNull);
+    },
+  );
+
+  test(
+    'disposal during deferred load never constructs a runtime with a dead Ref',
+    () async {
+      final store = _MemoryStore()..value = 'opted in';
+      final loading = Completer<void>();
+      var factories = 0;
+      final provider = Provider(
+        (ref) => RemotePushCoordinator(
+          ref,
+          store,
+          loadFeature: () => loading.future,
+          runtimeFactory: () {
+            factories++;
+            return _Runtime();
+          },
+        ),
+      );
+      final container = ProviderContainer();
+      addTearDown(container.dispose);
+      final coordinator = container.read(provider);
+      final sync = coordinator.syncAccount(DemoSeed.me, 0);
+      await Future<void>.delayed(Duration.zero);
+      await coordinator.dispose();
+      loading.complete();
+      await sync;
+      expect(factories, 0);
+    },
+  );
+
+  testWidgets(
+    'settings remain honest and do not prompt when delivery is unconfigured',
+    (tester) async {
+      final f = _Fixture();
+      addTearDown(f.dispose);
+      f.repository.delivery = false;
+      await f.ready();
+      await tester.pumpWidget(
+        MaterialApp(
+          home: Scaffold(
+            body: PushNotificationSettingsDialog(controller: f.controller),
+          ),
+        ),
+      );
+      expect(find.text('Not available yet'), findsOneWidget);
+      expect(
+        tester
+            .widget<FilledButton>(
+              find.widgetWithText(FilledButton, 'Enable notifications'),
+            )
+            .onPressed,
+        isNull,
+      );
+      expect(f.platform.enables, isEmpty);
+      expect(tester.takeException(), isNull);
+    },
+  );
+}
