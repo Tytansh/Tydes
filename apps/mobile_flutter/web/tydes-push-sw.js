@@ -7,17 +7,19 @@ const generationValid = (value) => typeof value === 'string' && /^[A-Za-z0-9_-]{
 
 function pushData(value) {
   const data = value?.data;
-  if (data?.type !== 'surf_alert' || !generationValid(data.generation) || !generationValid(data.installation_id)) return null;
-  if (!['user_id', 'alert_id', 'spot_id', 'event_id'].every((key) => idValid(data[key]))) return null;
-  return {type: 'surf_alert', generation: data.generation, installation_id: data.installation_id, event_id: data.event_id};
+  if (!['surf_alert', 'push_test'].includes(data?.type) || !generationValid(data.generation) || !generationValid(data.installation_id)) return null;
+  if (!['user_id', 'event_id'].every((key) => idValid(data[key]))) return null;
+  if (data.type === 'surf_alert' && !['alert_id', 'spot_id'].every((key) => idValid(data[key]))) return null;
+  return {type: data.type, generation: data.generation, installation_id: data.installation_id, event_id: data.event_id};
 }
 
 function notificationOptions(data) {
+  const testing = data.type === 'push_test';
   return {
-    body: 'Conditions match one of your surf alerts. Open TYDES to review.',
+    body: testing ? 'This is a test notification. No surf conditions were evaluated.' : 'Conditions match one of your surf alerts. Open TYDES to review.',
     icon: '/icons/tydes-app-192.png', badge: '/icons/tydes-app-192.png',
-    tag: `tydes-surf-${data.event_id}`, renotify: false,
-    data: {type: 'surf_alert', generation: data.generation},
+    tag: `tydes-${testing ? 'test' : 'surf'}-${data.event_id}`, renotify: false,
+    data: {type: data.type, generation: data.generation},
   };
 }
 
@@ -78,7 +80,7 @@ if (typeof self !== 'undefined' && self.addEventListener) {
     if (!payload) return;
     const binding = await readPushBinding().catch(() => null);
     if (binding?.phase !== 'active' || binding.generation !== payload.generation) return;
-    await self.registration.showNotification('TYDES surf alert', notificationOptions(payload));
+    await self.registration.showNotification(payload.type === 'push_test' ? 'TYDES notification test' : 'TYDES surf alert', notificationOptions(payload));
   })()));
   self.addEventListener('notificationclick', (event) => {
     event.notification.close();

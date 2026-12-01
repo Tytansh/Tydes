@@ -9,6 +9,7 @@ from app.core.database import database_connection
 from app.core.models import Alert, User
 from app.core import alert_policy
 from app.core.alert_scheduler import alert_configuration
+from app.core.push_rollout import allowed_user_ids, allows_canary_user, allows_user
 
 SESSION_AGE = timedelta(days=180)
 EVENT_TTL = timedelta(minutes=30)
@@ -47,6 +48,12 @@ class PushRepository:
                 lease_token TEXT,leased_until TIMESTAMPTZ,created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
                 UNIQUE(event_id,registration_id,revision))""")
             c.execute("CREATE INDEX IF NOT EXISTS push_deliveries_due_idx ON push_deliveries(next_due_at) WHERE state='pending'")
+            c.execute("""CREATE TABLE IF NOT EXISTS push_test_attempts(
+                registration_id TEXT NOT NULL REFERENCES push_registrations(id) ON DELETE CASCADE,
+                revision BIGINT NOT NULL,event_id TEXT NOT NULL UNIQUE,
+                state TEXT NOT NULL DEFAULT 'claimed' CHECK(state IN ('claimed','accepted','rejected','unknown','cancelled')),
+                created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),completed_at TIMESTAMPTZ,
+                PRIMARY KEY(registration_id,revision))""")
 
     def register(self, *, user_id: str, session_hash: str, platform: str, fingerprint: str,
                  installation_id: str, generation: str, payload: dict) -> str:
@@ -61,7 +68,7 @@ class PushRepository:
             if account is None:
                 raise PermissionError("Sign in required")
             user = User.model_validate(account["user_payload"])
-            if user.banned or not user.email_verified:
+            if user.banned or not user.email_verified or not allows_user(user.id):
                 raise PermissionError("Verified account required")
             c.execute("SELECT pg_advisory_xact_lock(hashtextextended(%s,0))", ("tydes-push-user:" + user_id,))
             c.execute("SELECT pg_advisory_xact_lock(hashtextextended(%s,0))", ("tydes-push-device:" + platform + fingerprint,))
@@ -99,8 +106,84 @@ class PushRepository:
                 raise ValueError("This registration changed. Refresh notification settings and try again.")
             c.execute("DELETE FROM push_registrations WHERE id=%s AND user_id=%s AND session_hash=%s", (identifier, user_id, session_hash))
 
+    def claim_test(self, *, registration_id: str, user_id: str, session_hash: str) -> dict | None:
+        """Consume the one test for this exact live web registration revision.
+
+        Claims are intentionally never refunded, including after an ambiguous
+        provider result, process restart or a denied send budget. No auth token,
+        capability endpoint or fabricated surf event enters this table.
+        """
+        if not allows_canary_user(user_id):
+            return None
+        now = datetime.now(timezone.utc)
+        with self._connect() as c:
+            # Match registration/logout lock ordering: account/session first,
+            # then the device row. Never hold a device lock while waiting for
+            # an account deletion that is cascading into that same device.
+            account = c.execute("""SELECT accounts.user_payload FROM auth_session_tokens AS session
+                JOIN auth_accounts AS accounts ON accounts.email=session.email
+                WHERE session.token_hash=%s AND session.created_at>%s AND accounts.user_payload->>'id'=%s
+                FOR SHARE OF accounts,session""", (session_hash, now - SESSION_AGE, user_id)).fetchone()
+            if account is None:
+                return None
+            user = User.model_validate(account["user_payload"])
+            if user.id != user_id or user.banned or not user.email_verified or not allows_canary_user(user.id):
+                return None
+            row = c.execute("""SELECT revision FROM push_registrations
+                WHERE id=%s AND user_id=%s AND session_hash=%s AND platform='web' FOR UPDATE""",
+                (registration_id, user_id, session_hash)).fetchone()
+            if row is None:
+                return None
+            event_id = "push_test_" + hashlib.sha256(f"{registration_id}:{row['revision']}".encode()).hexdigest()[:32]
+            saved = c.execute("""INSERT INTO push_test_attempts(registration_id,revision,event_id)
+                VALUES(%s,%s,%s) ON CONFLICT(registration_id,revision) DO NOTHING RETURNING event_id""",
+                (registration_id, row["revision"], event_id)).fetchone()
+            if saved is None:
+                return None
+            return {"registration_id": registration_id, "revision": row["revision"], "event_id": event_id}
+
+    def test_snapshot(self, claim: dict, *, user_id: str, session_hash: str) -> dict | None:
+        """Recheck an unexpired test claim against its current owner/session."""
+        if not allows_canary_user(user_id):
+            return None
+        now = datetime.now(timezone.utc)
+        with self._connect() as c:
+            row = c.execute("""SELECT registrations.*,accounts.user_payload,attempt.event_id,
+                    attempt.created_at AS test_created_at
+                FROM push_test_attempts AS attempt
+                JOIN push_registrations AS registrations ON registrations.id=attempt.registration_id
+                  AND registrations.revision=attempt.revision
+                JOIN auth_session_tokens AS session ON session.token_hash=registrations.session_hash
+                JOIN auth_accounts AS accounts ON accounts.email=session.email
+                WHERE attempt.registration_id=%s AND attempt.revision=%s AND attempt.event_id=%s AND attempt.state='claimed'
+                  AND registrations.user_id=%s AND registrations.session_hash=%s AND registrations.platform='web'
+                  AND session.created_at>%s AND attempt.created_at>%s AND attempt.created_at<=%s
+                  AND accounts.user_payload->>'id'=registrations.user_id""",
+                (claim["registration_id"], claim["revision"], claim["event_id"], user_id, session_hash,
+                 now - SESSION_AGE, now - timedelta(seconds=120), now)).fetchone()
+        if row is None:
+            return None
+        user = User.model_validate(row["user_payload"])
+        if user.id != user_id or user.banned or not user.email_verified or not allows_canary_user(user.id):
+            return None
+        return {"registration_id": row["id"], "revision": row["revision"], "platform": "web",
+                "installation_id": row["installation_id"], "generation": row["generation"], "secret_payload": row["secret_payload"],
+                "event": {"id": row["event_id"], "recipient_user_id": user.id}}
+
+    def finish_test(self, claim: dict, status: str) -> None:
+        if status not in {"accepted", "rejected", "unknown", "cancelled"}:
+            raise ValueError("Invalid test outcome")
+        with self._connect() as c:
+            c.execute("""UPDATE push_test_attempts SET state=%s,completed_at=NOW()
+                WHERE registration_id=%s AND revision=%s AND event_id=%s AND state='claimed'""",
+                (status, claim["registration_id"], claim["revision"], claim["event_id"]))
+
     def materialize(self, *, limit: int = 20) -> int:
         """Bounded outbox scan, not a whole-account or whole-device sweep."""
+        allowed = allowed_user_ids()
+        if allowed == frozenset():
+            return 0
+        scope = "" if allowed is None else " AND event.recipient_user_id=ANY(%s)"
         now = datetime.now(timezone.utc)
         with self._connect() as c:
             rows = c.execute("""SELECT event.id,event.alert_id,event.recipient_user_id,jobs.configuration,
@@ -110,11 +193,12 @@ class PushRepository:
                 JOIN push_registrations AS registrations ON registrations.user_id=event.recipient_user_id
                   AND registrations.updated_at<=event.created_at
                 JOIN auth_session_tokens AS session ON session.token_hash=registrations.session_hash AND session.created_at>%s
-                WHERE event.state='pending' AND event.processed_at IS NULL AND event.created_at>%s AND NOT EXISTS(
+                WHERE event.state='pending' AND event.processed_at IS NULL AND event.created_at>%s""" + scope + """ AND NOT EXISTS(
                     SELECT 1 FROM push_deliveries AS delivery WHERE delivery.event_id=event.id
                         AND delivery.registration_id=registrations.id AND delivery.revision=registrations.revision)
                 ORDER BY event.created_at,event.id,registrations.id LIMIT %s""",
-                (now - SESSION_AGE, now - EVENT_TTL, min(max(limit, 1), 20))).fetchall()
+                (now - SESSION_AGE, now - EVENT_TTL,
+                 *(() if allowed is None else (sorted(allowed),)), min(max(limit, 1), 20))).fetchall()
             for row in rows:
                 identifier = "delivery_" + hashlib.sha256(f"{row['id']}:{row['registration_id']}:{row['revision']}".encode()).hexdigest()[:32]
                 c.execute("""INSERT INTO push_deliveries(id,event_id,registration_id,revision,configuration)
@@ -123,11 +207,18 @@ class PushRepository:
             return len(rows)
 
     def claim(self, *, limit: int = 5) -> list[dict]:
+        allowed = allowed_user_ids()
+        if allowed == frozenset():
+            return []
+        scope = "" if allowed is None else " AND event.recipient_user_id=ANY(%s)"
         now = datetime.now(timezone.utc)
         with self._connect() as c:
-            rows = c.execute("""SELECT id FROM push_deliveries WHERE state='pending' AND attempts<3
-                AND next_due_at<=%s AND (leased_until IS NULL OR leased_until<=%s)
-                ORDER BY next_due_at,id LIMIT %s FOR UPDATE SKIP LOCKED""", (now, now, min(max(limit, 1), 5))).fetchall()
+            rows = c.execute("""SELECT delivery.id FROM push_deliveries AS delivery
+                JOIN alert_notification_outbox AS event ON event.id=delivery.event_id
+                WHERE delivery.state='pending' AND delivery.attempts<3
+                AND delivery.next_due_at<=%s AND (delivery.leased_until IS NULL OR delivery.leased_until<=%s)""" + scope + """
+                ORDER BY delivery.next_due_at,delivery.id LIMIT %s FOR UPDATE OF delivery SKIP LOCKED""",
+                (now, now, *(() if allowed is None else (sorted(allowed),)), min(max(limit, 1), 5))).fetchall()
             result = []
             for row in rows:
                 token = secrets.token_hex(16)
@@ -163,7 +254,7 @@ class PushRepository:
         if row["user_id"] != row["recipient_user_id"] or row["revision"] != row["delivery_revision"] or row["configuration"] != row["current_configuration"] or row["episode"] != row["current_episode"]:
             return None
         user = User.model_validate(row["user_payload"])
-        if user.id != row["user_id"] or user.banned or not user.email_verified:
+        if user.id != row["user_id"] or user.banned or not user.email_verified or not allows_user(user.id):
             return None
         if user.subscription_active is not None:
             user.premium = bool(user.admin_premium or email_override(user.email) or (user.subscription_active and (user.subscription_expires_at is None or user.subscription_expires_at > now)))
@@ -174,7 +265,7 @@ class PushRepository:
                 "SELECT payload FROM planning_alerts WHERE user_id=%s ORDER BY created_at,id", (user.id,)).fetchall()]
         alert_policy.reconcile(alerts, user, spot_ids)
         alert = next((item for item in alerts if item.id == row["alert_id"]), None)
-        if (alert is None or not alert.enabled or alert.status != "triggered" or alert_configuration(alert) != row["configuration"]
+        if (not allows_user(user.id) or alert is None or not alert.enabled or alert.status != "triggered" or alert_configuration(alert) != row["configuration"]
                 or alert.last_evaluated_at is None or alert.last_evaluated_at < now - EVENT_TTL):
             return None
         payload = row["event_payload"]
@@ -223,6 +314,13 @@ class PushRepository:
                 ) ORDER BY event.created_at LIMIT 100)""", (datetime.now(timezone.utc) - EVENT_TTL, datetime.now(timezone.utc) - SESSION_AGE))
             c.execute("""DELETE FROM push_deliveries WHERE id IN(SELECT id FROM push_deliveries
                 WHERE created_at<%s ORDER BY created_at LIMIT 100)""", (datetime.now(timezone.utc) - timedelta(days=2),))
+            # Keep the current revision's one-shot marker for the entire
+            # registration lifetime. Only superseded revisions can be pruned.
+            c.execute("""DELETE FROM push_test_attempts WHERE (registration_id,revision) IN(
+                SELECT attempt.registration_id,attempt.revision FROM push_test_attempts AS attempt
+                JOIN push_registrations AS registrations ON registrations.id=attempt.registration_id
+                WHERE attempt.revision<>registrations.revision AND attempt.created_at<%s
+                ORDER BY attempt.created_at LIMIT 100)""", (datetime.now(timezone.utc) - timedelta(days=2),))
             c.execute("""DELETE FROM push_registrations WHERE id IN(SELECT registrations.id FROM push_registrations AS registrations
                 JOIN auth_session_tokens AS session ON session.token_hash=registrations.session_hash
                 WHERE session.created_at<%s ORDER BY registrations.created_at LIMIT 100)""", (datetime.now(timezone.utc) - SESSION_AGE,))

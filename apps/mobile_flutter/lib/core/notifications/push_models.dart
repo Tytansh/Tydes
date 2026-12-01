@@ -11,11 +11,13 @@ class PushConfiguration {
     required this.deliveryEnabled,
     required this.webConfigured,
     required this.apnsConfigured,
+    this.testEnabled = false,
     this.publicKey,
   });
   final bool deliveryEnabled;
   final bool webConfigured;
   final bool apnsConfigured;
+  final bool testEnabled;
   final String? publicKey;
 
   factory PushConfiguration.fromJson(Map<String, dynamic> value) {
@@ -26,6 +28,7 @@ class PushConfiguration {
       deliveryEnabled: value['delivery_enabled'] == true,
       webConfigured: web is Map && web['configured'] == true,
       apnsConfigured: apns is Map && apns['configured'] == true,
+      testEnabled: value['test_enabled'] == true,
       publicKey: key is String && key.length <= 200 ? key : null,
     );
   }

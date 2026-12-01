@@ -14,6 +14,7 @@ from fastapi import HTTPException
 
 from app.core.alert_scheduler import bounded_env, enabled as evaluation_enabled
 from app.core.push_repository import PushRepository
+from app.core.push_rollout import allowed_user_ids, allows_user
 from app.core.push_transport import (
     PushResult, apns_configuration, delivery_enabled, notification_payload,
     send_apns, send_web, web_configuration,
@@ -56,7 +57,7 @@ class PushDeliveryRun:
     deferred: int = 0
 
 
-def _enforce_send_budget(limiter, snapshot: dict) -> None:
+def _enforce_send_budget(limiter, snapshot: dict, *, extra_rules: tuple[RateLimitRule, ...] = ()) -> None:
     user_id = snapshot["event"]["recipient_user_id"]
     limiter.enforce(
         RateLimitRule("push:send:global:minute", "all", bounded_env("PUSH_GLOBAL_SENDS_PER_MINUTE", 10, 1, 60), 60),
@@ -64,6 +65,7 @@ def _enforce_send_budget(limiter, snapshot: dict) -> None:
         RateLimitRule("push:send:user:hour", user_id, bounded_env("PUSH_USER_SENDS_PER_HOUR", 5, 1, 20), 3600),
         RateLimitRule("push:send:user:day", user_id, bounded_env("PUSH_USER_SENDS_PER_DAY", 20, 1, 100), 86400),
         RateLimitRule("push:send:device:hour", snapshot["registration_id"], bounded_env("PUSH_DEVICE_SENDS_PER_HOUR", 5, 1, 20), 3600),
+        *extra_rules,
     )
 
 
@@ -79,7 +81,7 @@ def _release_unsent(repository, claim: dict, result: PushDeliveryRun, *, retry_s
 def run_push_deliveries(application_store, *, repository=None, limiter=None,
                         web_sender=None, apns_sender=None, monotonic=time.monotonic) -> PushDeliveryRun:
     result = PushDeliveryRun()
-    if not delivery_enabled() or not evaluation_enabled():
+    if not delivery_enabled() or not evaluation_enabled() or allowed_user_ids() == frozenset():
         return result
     try:
         repository = repository if repository is not None else get_push_repository(application_store)
@@ -117,7 +119,7 @@ def run_push_deliveries(application_store, *, repository=None, limiter=None,
             snapshot = repository.delivery_snapshot(
                 claim, spot_ids=spot_ids, email_override=application_store._email_has_premium_override,
             )
-            if snapshot is None:
+            if snapshot is None or not allows_user(snapshot["event"]["recipient_user_id"]):
                 repository.finish(claim, None, None)
                 result.cancelled += 1
                 continue
@@ -138,7 +140,7 @@ def run_push_deliveries(application_store, *, repository=None, limiter=None,
             snapshot = repository.delivery_snapshot(
                 claim, spot_ids=spot_ids, email_override=application_store._email_has_premium_override,
             )
-            if snapshot is None:
+            if snapshot is None or not allows_user(snapshot["event"]["recipient_user_id"]):
                 repository.finish(claim, None, None)
                 result.cancelled += 1
                 continue

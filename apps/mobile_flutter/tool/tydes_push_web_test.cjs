@@ -227,6 +227,13 @@ function activate(value, generation = GENERATION) {
   value.data.set('binding', {generation, phase: 'active', attempt: 'test-only-attempt'});
 }
 
+function testPayload(generation = GENERATION) {
+  return {title: 'UNTRUSTED TITLE', body: 'UNTRUSTED BODY', data: {
+    type: 'push_test', generation, installation_id: 'installation_123456789',
+    user_id: 'user_test', event_id: 'test_123', url: 'https://evil.invalid/steal',
+  }};
+}
+
 test('loading the bridge is passive and never reads credentials or requests permission', () => {
   const harness = bridge();
   assert.deepEqual(harness.value.calls, []);
@@ -511,6 +518,45 @@ test('stale or not-yet-confirmed bindings never display', async () => {
   harness.value.data.delete('binding');
   await harness.push(payload());
   assert.equal(harness.value.shown.length, 0);
+});
+
+test('diagnostic push uses truthful fixed wording without requiring a fake forecast', async () => {
+  const harness = worker();
+  activate(harness.value);
+  await harness.push(testPayload());
+  assert.equal(harness.value.shown.length, 1);
+  const notification = harness.value.shown[0];
+  assert.equal(notification.title, 'TYDES notification test');
+  assert.equal(notification.options.body, 'This is a test notification. No surf conditions were evaluated.');
+  assert.equal(notification.options.tag, 'tydes-test-test_123');
+  assert.equal(notification.options.data.type, 'push_test');
+  assert.equal(JSON.stringify(notification).includes('UNTRUSTED'), false);
+  assert.equal(JSON.stringify(notification).includes('user_test'), false);
+  assert.equal(JSON.stringify(notification).includes('evil.invalid'), false);
+  assert.deepEqual(harness.value.logs, []);
+});
+
+test('diagnostic push still rejects unknown types, invalid IDs and inactive generations', async () => {
+  const harness = worker();
+  activate(harness.value);
+  for (const change of [{type: 'message'}, {user_id: '<user>'}, {event_id: null}, {installation_id: 'short'}, {generation: OLD_GENERATION}]) {
+    await harness.push({data: {...testPayload().data, ...change}});
+  }
+  harness.value.data.set('binding', {generation: GENERATION, phase: 'pending'});
+  await harness.push(testPayload());
+  harness.value.data.delete('binding');
+  await harness.push(testPayload());
+  assert.equal(harness.value.shown.length, 0);
+});
+
+test('diagnostic notification tap keeps the fixed authenticated Alerts route', async () => {
+  const harness = worker();
+  activate(harness.value);
+  await harness.click({type: 'push_test', generation: GENERATION, url: 'https://evil.invalid/steal'});
+  assert.deepEqual(harness.value.opened, ['https://tydes.io/#/alerts']);
+  activate(harness.value, OLD_GENERATION);
+  await harness.click({type: 'push_test', generation: GENERATION});
+  assert.equal(harness.value.opened.length, 1);
 });
 
 test('worker IDB open and transaction failures fail closed', async () => {

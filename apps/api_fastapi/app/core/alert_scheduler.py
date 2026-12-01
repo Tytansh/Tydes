@@ -15,6 +15,7 @@ import time
 
 from app.core import alert_policy
 from app.core.models import Alert
+from app.core.push_rollout import allowed_user_ids, allows_user
 
 logger = logging.getLogger(__name__)
 EVALUATION_FIELDS = frozenset({"status", "status_reason", "last_evaluated_at", "last_triggered_at", "next_check_at"})
@@ -58,7 +59,7 @@ def run_alert_evaluations(store, *, force: bool = False, monotonic=time.monotoni
     repository = store.postgres_planning
     # The single-host JSON fallback has no shared replica lease/outbox. It must
     # never silently impersonate durable background notification delivery.
-    if not (force or enabled()) or repository is None:
+    if not (force or enabled()) or repository is None or allowed_user_ids() == frozenset():
         return result
     budget = bounded_env("ALERT_EVALUATION_MAX_PROVIDER_OPERATIONS", 8, 1, 16)
     deadline = monotonic() + bounded_env("ALERT_EVALUATION_RUN_SECONDS", 30, 5, 120)
@@ -70,6 +71,10 @@ def run_alert_evaluations(store, *, force: bool = False, monotonic=time.monotoni
     spot_ids = {spot.id for spot in store.spots}
     for claim in claims:
         try:
+            if not allows_user(claim.user_id):
+                repository.release_alert_claim(claim, retry_after=timedelta(minutes=15))
+                result.skipped += 1
+                continue
             if monotonic() >= deadline:
                 repository.release_alert_claim(claim, retry_after=timedelta(minutes=5))
                 result.skipped += 1
@@ -96,6 +101,10 @@ def run_alert_evaluations(store, *, force: bool = False, monotonic=time.monotoni
                 continue
             budget -= cost
             candidate = snapshot.model_copy(deep=True)
+            if not allows_user(claim.user_id):
+                repository.release_alert_claim(claim, retry_after=timedelta(minutes=15))
+                result.skipped += 1
+                continue
             # No planning/auth transaction or DB lock spans this provider I/O.
             with store.request_user_context(user):
                 store._evaluate_alert(candidate)
@@ -110,11 +119,11 @@ def run_alert_evaluations(store, *, force: bool = False, monotonic=time.monotoni
                 result.skipped += 1
         except Exception:
             result.failed += 1
-            logger.exception("Scheduled alert evaluation failed")
+            logger.error("Scheduled alert evaluation failed")
             try:
                 repository.release_alert_claim(claim, retry_after=timedelta(minutes=15))
             except Exception:
                 # An expired lease is reclaimable; no fake successful delivery.
-                logger.exception("Could not release scheduled alert claim")
+                logger.error("Could not release scheduled alert claim")
     repository.prune_alert_outbox(limit=100)
     return result

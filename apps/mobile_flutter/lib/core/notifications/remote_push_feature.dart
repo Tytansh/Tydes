@@ -71,6 +71,7 @@ class RemotePushController extends ChangeNotifier implements RemotePushRuntime {
   bool _registered = false;
   bool _enrollmentAttempted = false;
   bool _knownPreference = false;
+  bool _sendingTest = false;
   bool busy = false;
   String? message;
   PushConfiguration? configuration;
@@ -98,6 +99,14 @@ class RemotePushController extends ChangeNotifier implements RemotePushRuntime {
 
   bool get registered => _registered;
   bool get hasRegistration => _record != null;
+  bool get testAvailable =>
+      _current &&
+      _registered &&
+      _record != null &&
+      _platform.name == 'web' &&
+      configuration?.deliveryEnabled == true &&
+      configuration?.testEnabled == true;
+  bool get canSendTest => testAvailable && !busy;
   bool get _current =>
       !_disposed &&
       _owner != null &&
@@ -126,6 +135,7 @@ class RemotePushController extends ChangeNotifier implements RemotePushRuntime {
   }
 
   String get summary {
+    if (_sendingTest) return 'Sending test notification…';
     if (busy) return 'Checking this device…';
     if (_registered) return 'On for this account';
     final status = platformStatus;
@@ -163,6 +173,7 @@ class RemotePushController extends ChangeNotifier implements RemotePushRuntime {
     _setRegistered(false);
     _owner = owner;
     _ownerSession = sessionRevision;
+    _sendingTest = false;
     _openedEventIds.clear();
     configuration = null;
     platformStatus = null;
@@ -267,6 +278,34 @@ class RemotePushController extends ChangeNotifier implements RemotePushRuntime {
 
   Future<void> enable() => _enroll(mayPrompt: true);
 
+  /// Explicit canary diagnostic, not a fabricated surf-condition match.
+  /// The server owns the one-shot claim; an ambiguous request is never retried.
+  Future<void> sendTest() async {
+    if (!canSendTest) return;
+    final operation = ++_operation;
+    final record = _record!;
+    busy = true;
+    _sendingTest = true;
+    message =
+        'Test requested. Close TYDES now; the test is sent after 10 seconds.';
+    _changed();
+    try {
+      await _repository.sendPushTest(record.registrationId);
+      if (!_sameOperation(operation) || !_current) return;
+      message = 'Push service accepted the test. Check your device.';
+    } catch (_) {
+      if (!_sameOperation(operation) || !_current) return;
+      message =
+          'The test could not be confirmed. It may already have been attempted; check your device before trying again.';
+    } finally {
+      if (_sameOperation(operation)) {
+        _sendingTest = false;
+        busy = false;
+        _changed();
+      }
+    }
+  }
+
   Future<void> _enroll({required bool mayPrompt}) async {
     if (!canEnable || (!mayPrompt && platformStatus?.permission != 'granted')) {
       return;
@@ -355,6 +394,7 @@ class RemotePushController extends ChangeNotifier implements RemotePushRuntime {
   }) async {
     final operation = ++_operation;
     busy = true;
+    _sendingTest = false;
     final recordSnapshot = _record;
     _setRegistered(false);
     _changed();
@@ -522,6 +562,7 @@ class PushNotificationSettingsDialog extends StatelessWidget {
   Widget build(BuildContext context) => AnimatedBuilder(
     animation: controller,
     builder: (context, _) => AlertDialog(
+      scrollable: true,
       title: const Text('Push notifications'),
       content: SizedBox(
         width: 360,
@@ -564,6 +605,11 @@ class PushNotificationSettingsDialog extends StatelessWidget {
         ),
       ),
       actions: [
+        if (controller.testAvailable)
+          TextButton(
+            onPressed: controller.canSendTest ? controller.sendTest : null,
+            child: const Text('Send test notification'),
+          ),
         TextButton(
           onPressed: controller.busy ? null : controller.prepare,
           child: const Text('Check again'),

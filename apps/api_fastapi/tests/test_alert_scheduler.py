@@ -68,8 +68,11 @@ class Database:
                     "last_status": None, "episode": previous["episode"] if previous else 0}
             return Rows()
         if query.startswith("select jobs.alert_id"):
-            now, _, limit = params
+            now, _, *rest = params
+            allowed = set(rest[0]) if len(rest) == 2 else None
+            limit = rest[-1]
             jobs = [row for row in self.jobs.values() if row["next_due_at"] <= now
+                    and (allowed is None or row["user_id"] in allowed)
                     and (row["leased_until"] is None or row["leased_until"] <= now)
                     and self.alerts[row["alert_id"]]["enabled"]
                     and self.accounts.get(row["user_id"], {}).get("email_verified")
@@ -133,6 +136,7 @@ class Database:
 
 @pytest.fixture
 def scheduler(subject, monkeypatch):
+    monkeypatch.setenv("PUSH_ROLLOUT_MODE", "public")
     database = Database()
     repository = object.__new__(PostgresPlanningRepository)
     repository._connect = database.connect
@@ -367,3 +371,71 @@ def test_legacy_walk_retention_and_due_claims_are_bounded(scheduler):
     for index in range(150):
         database.outbox[str(index)] = {"recipient_user_id": "missing-user", "created_at": datetime.now(timezone.utc)}
     assert repository.prune_alert_outbox(limit=500) == 100 and len(database.outbox) == 50
+
+
+@pytest.mark.parametrize("mode,identifiers", [(None, None), ("canary", ""), ("canary", "invalid,id!"), ("disabled", "test")])
+def test_rollout_disabled_or_invalid_never_starts_database_or_provider_work(scheduler, monkeypatch, mode, identifiers):
+    subject, database, repository = scheduler
+    if mode is None:
+        monkeypatch.delenv("PUSH_ROLLOUT_MODE", raising=False)
+    else:
+        monkeypatch.setenv("PUSH_ROLLOUT_MODE", mode)
+    if identifiers is not None:
+        monkeypatch.setenv("PUSH_CANARY_USER_IDS", identifiers)
+    assert run_alert_evaluations(subject, force=True).claimed == 0
+    assert repository.claim_due_alerts() == []
+    assert database.queries == [] and subject.calls == []
+
+
+def test_canary_filter_precedes_limit_so_foreign_due_jobs_cannot_starve_owner(scheduler, monkeypatch):
+    subject, database, _ = scheduler
+    owner = subject.user
+    other = owner.model_copy(update={"id": "usr_other", "email": "other@example.com"})
+    database.accounts[other.id] = other.model_dump(mode="json")
+    original = Alert.model_validate(database.alerts["a"])
+    for index in range(10):
+        foreign = original.model_copy(update={"id": f"0_foreign_{index}", "user_id": other.id})
+        database.alerts[foreign.id] = foreign.model_dump(mode="json")
+    monkeypatch.setenv("PUSH_ROLLOUT_MODE", "canary")
+    monkeypatch.setenv("PUSH_CANARY_USER_IDS", owner.id)
+    result = run_alert_evaluations(subject, force=True)
+    assert result.claimed == result.completed == 1
+    assert len(subject.calls) == 1
+    query, params = next((query, params) for query, params in database.queries if query.startswith("select jobs.alert_id"))
+    assert query.index("jobs.user_id=any(%s)") < query.index("limit %s")
+    assert params[-2] == [owner.id]
+    assert all(row["baseline_at"] is None for row in database.jobs.values() if row["user_id"] != owner.id)
+
+
+def test_canary_removed_after_claim_stops_before_provider_work(scheduler, monkeypatch):
+    subject, database, _ = scheduler
+    monkeypatch.setenv("PUSH_ROLLOUT_MODE", "canary")
+    monkeypatch.setenv("PUSH_CANARY_USER_IDS", subject.user.id)
+    original_scope = subject._alert_scope
+
+    @contextmanager
+    def removed_during_snapshot(identifier):
+        with original_scope(identifier) as result:
+            monkeypatch.setenv("PUSH_CANARY_USER_IDS", "usr_other")
+            yield result
+
+    monkeypatch.setattr(subject, "_alert_scope", removed_during_snapshot)
+    result = run_alert_evaluations(subject, force=True)
+    assert result.claimed == result.skipped == 1 and result.evaluated == 0
+    assert subject.calls == [] and database.outbox == {}
+
+
+def test_canary_removed_during_forecast_cannot_commit_or_enqueue(scheduler, monkeypatch):
+    subject, database, _ = scheduler
+    monkeypatch.setenv("PUSH_ROLLOUT_MODE", "canary")
+    monkeypatch.setenv("PUSH_CANARY_USER_IDS", subject.user.id)
+    original = subject.weather_provider.fetch_spot_forecast
+
+    def remove_during_provider(*args, **kwargs):
+        monkeypatch.setenv("PUSH_CANARY_USER_IDS", "usr_other")
+        return original(*args, **kwargs)
+
+    monkeypatch.setattr(subject.weather_provider, "fetch_spot_forecast", remove_during_provider)
+    result = run_alert_evaluations(subject, force=True)
+    assert result.evaluated == 1 and result.completed == 0 and result.skipped == 1
+    assert database.outbox == {} and database.jobs["a"]["baseline_at"] is None

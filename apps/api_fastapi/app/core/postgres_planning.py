@@ -9,6 +9,7 @@ from typing import Any
 
 from app.core.models import Alert, Trip, User
 from app.core import alert_policy
+from app.core.push_rollout import allowed_user_ids, allows_user
 from app.core.alert_scheduler import AlertClaim, EVALUATION_FIELDS, alert_configuration
 
 
@@ -171,6 +172,10 @@ class PostgresPlanningRepository:
             return len(rows)
 
     def claim_due_alerts(self, *, limit: int = 3, lease_seconds: int = 180) -> list[AlertClaim]:
+        allowed = allowed_user_ids()
+        if allowed == frozenset():
+            return []
+        scope = " AND jobs.user_id=ANY(%s)" if allowed is not None else ""
         now = datetime.now(timezone.utc)
         with self._connect() as connection, connection.transaction():
             rows = connection.execute("""SELECT jobs.alert_id,jobs.user_id,jobs.configuration
@@ -179,9 +184,9 @@ class PostgresPlanningRepository:
                 WHERE jobs.next_due_at<=%s AND (jobs.leased_until IS NULL OR jobs.leased_until<=%s)
                   AND COALESCE((alerts.payload->>'enabled')::boolean,FALSE)
                   AND COALESCE((accounts.user_payload->>'email_verified')::boolean,FALSE)
-                  AND NOT COALESCE((accounts.user_payload->>'banned')::boolean,FALSE)
+                  AND NOT COALESCE((accounts.user_payload->>'banned')::boolean,FALSE)""" + scope + """
                 ORDER BY jobs.next_due_at,jobs.alert_id LIMIT %s FOR UPDATE OF jobs SKIP LOCKED""",
-                (now, now, min(max(limit, 1), 5))).fetchall()
+                (now, now, *([sorted(allowed)] if allowed is not None else []), min(max(limit, 1), 5))).fetchall()
             claims = []
             for row in rows:
                 token = secrets.token_hex(16)
@@ -200,7 +205,7 @@ class PostgresPlanningRepository:
     def complete_alert_claim(self, claim: AlertClaim, candidate: Alert, *, spot_ids: set[str], email_override: bool) -> bool:
         """Commit fresh eligibility, evaluation and outbox episode in one transaction."""
         now = datetime.now(timezone.utc)
-        if candidate.id != claim.alert_id or candidate.user_id != claim.user_id:
+        if candidate.id != claim.alert_id or candidate.user_id != claim.user_id or not allows_user(claim.user_id):
             return False
         with self._connect() as connection, connection.transaction():
             connection.execute("SELECT pg_advisory_xact_lock(hashtextextended(%s,0))", ("tydes-alert-policy:" + claim.user_id,))
@@ -212,6 +217,8 @@ class PostgresPlanningRepository:
             if account is None:
                 return False
             user = User.model_validate(_payload_dict(account["user_payload"]))
+            if not allows_user(user.id):
+                return False
             if not user.email_verified or user.banned:
                 self._cancel_recipient_outbox(connection, user.id)
                 return False

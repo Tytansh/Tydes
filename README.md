@@ -65,6 +65,15 @@ Deleting an alert/account cascades its associated schedules and outbox records.
 storage, valid provider configuration and a verified user's explicit opt-in.
 No Firebase project or new paid service is required by this implementation.
 
+Rollout is independently fail-closed: `PUSH_ROLLOUT_MODE=disabled` is the default.
+For a private device test, use `canary` and `PUSH_CANARY_USER_IDS` containing only
+the exact immutable user IDs (at most ten); absent or malformed IDs deny everyone.
+Only an explicit `public` mode removes this account scope. Configuration,
+enrolment, scheduler and delivery SQL batches apply the scope before their limits,
+and fresh eligibility is checked again before provider I/O. Owner-scoped removal
+remains available even when rollout is disabled. Do not enable public rollout
+before measuring the scheduler's capacity at the intended alert volume.
+
 - `GET /api/v1/notifications/push/config` exposes only readiness and the **public**
   VAPID key. `PUT /api/v1/notifications/push/subscriptions` binds a web/APNs
   installation to the current verified account and session. No user ID is
@@ -115,6 +124,20 @@ physical iPhone. Safari iPhone WebPush also needs a supported installed Home
 Screen web app and user permission. Do not enable push just because offline or
 simulator tests pass. Email, direct-message and social-event remote pushes are
 not included in this surf-alert-only transport.
+
+The optional `PUSH_TEST_ENABLED=true` test control works only in canary mode for
+a verified account's current-session-owned **web** registration. One explicit
+`POST /api/v1/notifications/push/subscriptions/{id}/test` consumes that registration
+revision atomically, waits ten seconds without holding a database transaction,
+then rechecks permission/session/rollout and sends one fixed, truthful test.
+The caller supplies no body, title, destination or forecast values. Existing
+shared send budgets remain in place, with additional one-test/hour and five/day
+account limits. Duplicate or ambiguous requests never retry automatically.
+The response confirms only provider acceptance; the phone owner must confirm
+receipt while TYDES is closed. Server restart/cancellation may consume a test
+without sending it; this intentionally bounded request is not a durable queue.
+Current-revision markers persist until registration deletion/re-enrolment, so
+cleanup cannot silently reopen a previously consumed one-shot attempt.
 
 Protocol references: [Web Push RFC 8030](https://www.rfc-editor.org/rfc/rfc8030),
 [Apple APNs token authentication](https://developer.apple.com/documentation/usernotifications/establishing-a-token-based-connection-to-apns),

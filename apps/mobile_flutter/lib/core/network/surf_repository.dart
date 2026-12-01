@@ -637,6 +637,19 @@ class SurfRepository {
     await _dio.delete<void>('/notifications/push/subscriptions/$id');
   }
 
+  Future<void> sendPushTest(String id) async {
+    if (!RegExp(r'^[A-Za-z0-9_-]{1,160}$').hasMatch(id)) {
+      throw const FormatException('Invalid push registration');
+    }
+    final response = await _dio.post<Map<String, dynamic>>(
+      '/notifications/push/subscriptions/$id/test',
+      options: Options(receiveTimeout: const Duration(seconds: 30)),
+    );
+    if (response.data?['status'] != 'accepted') {
+      throw StateError('The test could not be confirmed.');
+    }
+  }
+
   /// Retained UI is safe only for the exact session that confirmed it.
   /// A refresh is not a sign-out, but a token/account change must still gate.
   Future<bool> canRetainAccountDuringRefresh(UserProfile profile) async {

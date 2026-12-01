@@ -77,6 +77,7 @@ class Limiter:
 
 @pytest.fixture
 def runtime(monkeypatch):
+    monkeypatch.setenv("PUSH_ROLLOUT_MODE", "public")
     monkeypatch.setattr(sender, "delivery_enabled", lambda: True)
     monkeypatch.setattr(sender, "evaluation_enabled", lambda: True)
     monkeypatch.setattr(sender, "web_configuration", lambda: (True, "test-only-public-key"))
@@ -102,6 +103,37 @@ def test_both_operator_flags_required_before_any_durable_work(runtime, monkeypat
     result = runtime.run()
     assert result.claimed == result.accepted == 0
     assert runtime.repository.materialized == 0
+    assert runtime.calls == []
+
+
+@pytest.mark.parametrize("mode,identifiers", [("disabled", "user_test_only"), ("unknown", "user_test_only"), ("canary", ""), ("canary", "user_test_only,")])
+def test_invalid_or_disabled_rollout_stops_before_database_and_budget_work(runtime, monkeypatch, mode, identifiers):
+    monkeypatch.setenv("PUSH_ROLLOUT_MODE", mode)
+    monkeypatch.setenv("PUSH_CANARY_USER_IDS", identifiers)
+    result = runtime.run()
+    assert result.claimed == result.accepted == 0
+    assert runtime.repository.materialized == runtime.repository.pruned == 0
+    assert runtime.limiter.calls == runtime.calls == []
+
+
+def test_canary_can_send_only_for_exact_snapshot_owner(runtime, monkeypatch):
+    monkeypatch.setenv("PUSH_ROLLOUT_MODE", "canary")
+    monkeypatch.setenv("PUSH_CANARY_USER_IDS", "user_test_only_other")
+    # Defense in depth even if a repository returns a forbidden old job.
+    result = runtime.run()
+    assert result.cancelled == 1 and runtime.calls == runtime.limiter.calls == []
+    monkeypatch.setenv("PUSH_CANARY_USER_IDS", "user_test_only")
+    runtime.repository.states["delivery_0"] = "pending"
+    assert runtime.run().accepted == 1
+
+
+def test_canary_removal_during_budget_wait_prevents_provider_io(runtime, monkeypatch):
+    monkeypatch.setenv("PUSH_ROLLOUT_MODE", "canary")
+    monkeypatch.setenv("PUSH_CANARY_USER_IDS", "user_test_only")
+    runtime.limiter.on_enforce = lambda: monkeypatch.setenv("PUSH_CANARY_USER_IDS", "other_user")
+    result = runtime.run()
+    assert result.cancelled == 1
+    assert len(runtime.repository.snapshots) == 2
     assert runtime.calls == []
 
 

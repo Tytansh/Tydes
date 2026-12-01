@@ -18,6 +18,7 @@ from app.modules.notifications import router as push
 
 
 class Repository:
+    database_url = "test-only-database"
     def __init__(self): self.rows, self.calls, self.error = {}, [], None
     def register(self, **kwargs):
         if self.error: raise self.error
@@ -35,6 +36,7 @@ class Repository:
 
 
 class Limiter:
+    database_url = "test-only-database"
     def __init__(self): self.calls, self.error = [], None
     def enforce(self, *rules):
         self.calls.append(rules)
@@ -43,6 +45,7 @@ class Limiter:
 
 @pytest.fixture
 def runtime(monkeypatch):
+    monkeypatch.setenv("PUSH_ROLLOUT_MODE", "public")
     repository, limiter = Repository(), Limiter()
     monkeypatch.setattr(push, "get_push_repository", lambda _: repository)
     monkeypatch.setattr(push, "api_rate_limiter", limiter)
@@ -80,7 +83,7 @@ def apns_payload(environment="production"):
     return {"platform": "apns", "installation_id": "installation_test_only_123", "generation": "generation_test_only_12345", "token": "a" * 64, "environment": environment}
 
 
-@pytest.mark.parametrize("method,path", [("get", "/config"), ("put", "/subscriptions"), ("delete", "/subscriptions/push_test_only")])
+@pytest.mark.parametrize("method,path", [("get", "/config"), ("put", "/subscriptions"), ("delete", "/subscriptions/push_test_only"), ("post", "/subscriptions/push_test_only/test")])
 def test_push_api_requires_verified_identity(runtime, method, path):
     call = getattr(runtime.client, method)
     kwargs = {"json": web_payload()} if method == "put" else {}
@@ -93,7 +96,7 @@ def test_config_is_private_no_store_and_returns_public_material_only(runtime):
     response = runtime.client.get("/api/v1/notifications/push/config", headers=runtime.first)
     assert response.status_code == 200
     assert response.headers["cache-control"] == "private, no-store"
-    assert response.json() == {"delivery_enabled": True, "web": {"configured": True, "public_key": "test-only-public-key"}, "apns": {"configured": True}}
+    assert response.json() == {"delivery_enabled": True, "web": {"configured": True, "public_key": "test-only-public-key"}, "apns": {"configured": True}, "test_enabled": False}
     rules = runtime.limiter.calls[-1]
     assert rules[0].key == "user_A" and rules[1].key == "testclient"
 
@@ -106,7 +109,7 @@ def test_unavailable_repository_does_not_advertise_configured_delivery(runtime, 
     monkeypatch.setattr(push, "get_push_repository", repository)
     response = runtime.client.get("/api/v1/notifications/push/config", headers=runtime.first)
     assert response.status_code == 200
-    assert response.json() == {"delivery_enabled": False, "web": {"configured": False, "public_key": None}, "apns": {"configured": False}}
+    assert response.json() == {"delivery_enabled": False, "web": {"configured": False, "public_key": None}, "apns": {"configured": False}, "test_enabled": False}
     assert "private synthetic" not in response.text
 
 
@@ -116,6 +119,35 @@ def test_operator_off_flag_prevents_registration_even_with_existing_os_permissio
     response = runtime.client.put("/api/v1/notifications/push/subscriptions", headers=runtime.first, json=web_payload())
     assert response.status_code == 503 and runtime.repository.calls == []
     assert runtime.client.get("/api/v1/notifications/push/config", headers=runtime.first).json()["delivery_enabled"] is False
+
+
+@pytest.mark.parametrize("mode,identifiers", [("disabled", "user_A"), ("unknown", "user_A"), ("canary", ""), ("canary", "user_A,not-an-id@example.com")])
+def test_rollout_denies_configuration_and_enrollment_without_valid_scope(runtime, monkeypatch, mode, identifiers):
+    monkeypatch.setenv("PUSH_ROLLOUT_MODE", mode)
+    monkeypatch.setenv("PUSH_CANARY_USER_IDS", identifiers)
+    response = runtime.client.get("/api/v1/notifications/push/config", headers=runtime.first)
+    assert response.status_code == 200
+    assert response.headers["cache-control"] == "private, no-store"
+    assert response.json() == {"delivery_enabled": False, "web": {"configured": False, "public_key": None}, "apns": {"configured": False}, "test_enabled": False}
+    assert runtime.client.put("/api/v1/notifications/push/subscriptions", headers=runtime.first, json=web_payload()).status_code == 503
+    assert runtime.repository.calls == []
+
+
+def test_canary_is_exact_server_account_id_and_other_account_cannot_enroll(runtime, monkeypatch):
+    monkeypatch.setenv("PUSH_ROLLOUT_MODE", "canary")
+    monkeypatch.setenv("PUSH_CANARY_USER_IDS", "user_A")
+    assert runtime.client.get("/api/v1/notifications/push/config", headers=runtime.first).json()["delivery_enabled"] is True
+    assert runtime.client.put("/api/v1/notifications/push/subscriptions", headers=runtime.first, json=web_payload()).status_code == 200
+    assert runtime.client.get("/api/v1/notifications/push/config", headers=runtime.second).json()["delivery_enabled"] is False
+    assert runtime.client.put("/api/v1/notifications/push/subscriptions", headers=runtime.second, json=web_payload()).status_code == 503
+    assert [row["user_id"] for row in runtime.repository.calls] == ["user_A"]
+
+
+def test_disabling_rollout_never_prevents_owner_removing_existing_registration(runtime, monkeypatch):
+    registered = runtime.client.put("/api/v1/notifications/push/subscriptions", headers=runtime.first, json=web_payload()).json()["id"]
+    monkeypatch.setenv("PUSH_ROLLOUT_MODE", "disabled")
+    assert runtime.client.delete("/api/v1/notifications/push/subscriptions/" + registered, headers=runtime.first).status_code == 204
+    assert registered not in runtime.repository.rows
 
 
 def test_web_registration_binds_server_identity_and_hashes_current_session(runtime):
@@ -194,3 +226,32 @@ def test_account_and_ip_limit_failure_stops_configuration_and_enrollment(runtime
                      runtime.client.put("/api/v1/notifications/push/subscriptions", headers=runtime.first, json=web_payload())]:
         assert response.status_code == status
     assert runtime.repository.calls == []
+
+
+def test_notification_test_endpoint_has_no_caller_payload_and_uses_only_session_identity(runtime, monkeypatch):
+    calls = []
+    async def send(store, **kwargs):
+        calls.append(kwargs)
+        return {"status": "accepted", "message": "The push service accepted the test. Delivery has not been confirmed."}
+    monkeypatch.setattr(push, "send_test_notification", send)
+    path = "/api/v1/notifications/push/subscriptions/push_test_only/test"
+    response = runtime.client.post(path, headers=runtime.first)
+    assert response.status_code == 200 and response.json()["status"] == "accepted"
+    assert calls == [{"registration_id": "push_test_only", "user_id": "user_A",
+                      "session_hash": hashlib.sha256(b"test-only-session-A").hexdigest()}]
+    for body in [{}, {"user_id": "user_B"}, {"body": "invented forecast", "subscription": {"endpoint": "private"}}]:
+        assert runtime.client.post(path, headers=runtime.first, json=body).status_code == 422
+    assert len(calls) == 1
+
+
+def test_notification_test_config_requires_shared_persistent_budget(runtime, monkeypatch):
+    monkeypatch.setattr(push, "test_enabled_for", lambda user_id: True)
+    assert runtime.client.get("/api/v1/notifications/push/config", headers=runtime.first).json()["test_enabled"] is True
+    runtime.limiter.database_url = None
+    assert runtime.client.get("/api/v1/notifications/push/config", headers=runtime.first).json()["test_enabled"] is False
+
+
+def test_notification_test_default_is_unavailable_without_touching_provider(runtime):
+    response = runtime.client.post("/api/v1/notifications/push/subscriptions/push_test_only/test", headers=runtime.first)
+    assert response.status_code == 503
+    assert response.json() == {"detail": "Notification testing is not available."}

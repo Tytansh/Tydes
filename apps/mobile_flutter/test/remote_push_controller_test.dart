@@ -46,15 +46,20 @@ class _Repository extends SurfRepository {
   bool delivery = true;
   bool rejectRegistration = false;
   bool rejectDelete = false;
+  bool testEnabled = false;
+  bool rejectTest = false;
   int configurations = 0;
   final registrations = <Map<String, dynamic>>[];
   final deletions = <String>[];
+  final tests = <String>[];
   Future<String>? pendingRegistration;
+  Future<void>? pendingTest;
   @override
   Future<Map<String, dynamic>> fetchPushConfiguration() async {
     configurations++;
     return {
       'delivery_enabled': delivery,
+      'test_enabled': testEnabled,
       'web': {'configured': true, 'public_key': 'public_key'},
       'apns': {'configured': true},
     };
@@ -71,6 +76,13 @@ class _Repository extends SurfRepository {
   Future<void> deletePushSubscription(String id) async {
     deletions.add(id);
     if (rejectDelete) throw StateError('server unavailable');
+  }
+
+  @override
+  Future<void> sendPushTest(String id) async {
+    tests.add(id);
+    await pendingTest;
+    if (rejectTest) throw StateError('test unconfirmed');
   }
 }
 
@@ -474,6 +486,112 @@ void main() {
     },
   );
 
+  test('test configuration defaults off and requires an actual boolean', () {
+    for (final value in [null, 'true', 1, false]) {
+      expect(
+        PushConfiguration.fromJson({'test_enabled': value}).testEnabled,
+        isFalse,
+      );
+    }
+    expect(
+      PushConfiguration.fromJson({'test_enabled': true}).testEnabled,
+      isTrue,
+    );
+  });
+
+  test(
+    'a test requires confirmed web registration and server canary flag',
+    () async {
+      final f = _Fixture();
+      addTearDown(f.dispose);
+      f.repository.testEnabled = true;
+      await f.ready();
+      await f.controller.sendTest();
+      expect(f.repository.tests, isEmpty);
+      expect(f.platform.enables, isEmpty);
+      await f.controller.enable();
+      expect(f.controller.testAvailable, isTrue);
+      f.platform.name = 'apns';
+      await f.controller.sendTest();
+      expect(f.repository.tests, isEmpty);
+      expect(f.controller.testAvailable, isFalse);
+      f.platform.name = 'web';
+      f.repository.testEnabled = false;
+      await f.controller.prepare();
+      await f.controller.sendTest();
+      expect(f.repository.tests, isEmpty);
+    },
+  );
+
+  test(
+    'explicit test targets only this registration and reports acceptance',
+    () async {
+      final f = _Fixture();
+      addTearDown(f.dispose);
+      f.repository.testEnabled = true;
+      await f.enroll();
+      final permissions = f.platform.enables.length;
+      await f.controller.sendTest();
+      expect(f.repository.tests, [f.record.registrationId]);
+      expect(f.platform.enables.length, permissions);
+      expect(f.controller.registered, isTrue);
+      expect(
+        f.controller.message,
+        'Push service accepted the test. Check your device.',
+      );
+      expect(f.controller.message, isNot(contains('delivered')));
+    },
+  );
+
+  test(
+    'busy test cannot double-send or automatically retry ambiguous failure',
+    () async {
+      final f = _Fixture();
+      addTearDown(f.dispose);
+      f.repository.testEnabled = true;
+      await f.enroll();
+      final pending = Completer<void>();
+      f.repository.pendingTest = pending.future;
+      f.repository.rejectTest = true;
+      final sending = f.controller.sendTest();
+      expect(f.controller.summary, 'Sending test notification…');
+      expect(
+        f.controller.message,
+        'Test requested. Close TYDES now; the test is sent after 10 seconds.',
+      );
+      expect(f.controller.canSendTest, isFalse);
+      await f.controller.sendTest();
+      expect(f.repository.tests, hasLength(1));
+      pending.complete();
+      await sending;
+      expect(f.repository.tests, hasLength(1));
+      expect(f.controller.message, contains('could not be confirmed'));
+      expect(f.controller.message, isNot(contains('accepted')));
+      expect(f.controller.registered, isTrue);
+    },
+  );
+
+  test(
+    'late test response cannot report success for a different account',
+    () async {
+      final f = _Fixture();
+      addTearDown(f.dispose);
+      f.repository.testEnabled = true;
+      await f.enroll();
+      final pending = Completer<void>();
+      f.repository.pendingTest = pending.future;
+      final sending = f.controller.sendTest();
+      f.profile = f.profile!.copyWith(id: 'account_b');
+      f.revision++;
+      await f.controller.syncAccount(f.profile, f.revision);
+      pending.complete();
+      await sending;
+      expect(f.controller.message, isNull);
+      expect(f.controller.registered, isFalse);
+      expect(f.controller.summary, isNot('Sending test notification…'));
+    },
+  );
+
   test(
     'storage failure does not leave a confirmed-looking enrollment',
     () async {
@@ -790,4 +908,79 @@ void main() {
       expect(tester.takeException(), isNull);
     },
   );
+
+  testWidgets('canary test button appears only for an enrolled web device', (
+    tester,
+  ) async {
+    final f = _Fixture();
+    addTearDown(f.dispose);
+    f.repository.testEnabled = true;
+    await f.ready();
+    await tester.pumpWidget(
+      MaterialApp(
+        home: Scaffold(
+          body: PushNotificationSettingsDialog(controller: f.controller),
+        ),
+      ),
+    );
+    expect(find.text('Send test notification'), findsNothing);
+    await f.controller.enable();
+    await tester.pump();
+    expect(find.text('Send test notification'), findsOneWidget);
+    final pending = Completer<void>();
+    f.repository.pendingTest = pending.future;
+    await tester.tap(find.text('Send test notification'));
+    await tester.pump();
+    expect(
+      tester
+          .widget<TextButton>(
+            find.widgetWithText(TextButton, 'Send test notification'),
+          )
+          .onPressed,
+      isNull,
+    );
+    pending.complete();
+    await tester.pumpAndSettle();
+    expect(
+      find.text('Push service accepted the test. Check your device.'),
+      findsOneWidget,
+    );
+    expect(f.platform.enables, [true]);
+    expect(tester.takeException(), isNull);
+  });
+
+  for (final mode in [ThemeMode.light, ThemeMode.dark]) {
+    testWidgets('canary settings fit a small phone with large text in $mode', (
+      tester,
+    ) async {
+      tester.view.physicalSize = const Size(320, 568);
+      tester.view.devicePixelRatio = 1;
+      addTearDown(tester.view.resetPhysicalSize);
+      addTearDown(tester.view.resetDevicePixelRatio);
+      final f = _Fixture();
+      addTearDown(f.dispose);
+      f.repository.testEnabled = true;
+      await f.enroll();
+      await tester.pumpWidget(
+        MaterialApp(
+          theme: ThemeData.light(),
+          darkTheme: ThemeData.dark(),
+          themeMode: mode,
+          builder: (context, child) => MediaQuery(
+            data: MediaQuery.of(
+              context,
+            ).copyWith(textScaler: TextScaler.linear(1.5)),
+            child: child!,
+          ),
+          home: Scaffold(
+            body: PushNotificationSettingsDialog(controller: f.controller),
+          ),
+        ),
+      );
+      await tester.pump();
+      expect(find.text('Send test notification'), findsOneWidget);
+      expect(tester.takeException(), isNull);
+      expect(f.repository.tests, isEmpty);
+    });
+  }
 }
