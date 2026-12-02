@@ -21,6 +21,7 @@ from app.core.social_media_geometry_backfill import backfill_recent_media_geomet
 from app.core.store import store
 from app.core.alert_scheduler import bounded_env as alert_bounded_env, enabled as alert_evaluation_enabled, run_alert_evaluations
 from app.core.push_sender import run_push_deliveries
+from app.core.social_push_sender import run_social_push_deliveries
 from app.core.push_transport import delivery_enabled as push_delivery_enabled
 from app.modules.ads.router import router as ads_router
 from app.modules.admin.router import router as admin_router
@@ -142,6 +143,9 @@ async def _push_delivery_loop() -> None:
         if push_delivery_enabled():
             try:
                 await asyncio.to_thread(run_push_deliveries, store)
+                # Social activity has its own default-off, canary-only gate;
+                # it shares the same persistent spending/delivery budgets.
+                await asyncio.to_thread(run_social_push_deliveries, store)
             except asyncio.CancelledError:
                 raise
             except Exception:

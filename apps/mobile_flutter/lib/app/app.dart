@@ -78,6 +78,10 @@ class _SurfTravelAppState extends ConsumerState<SurfTravelApp>
             ref.read(currentTabProvider.notifier).state = 3;
             _router?.go('/');
           };
+          _pushCoordinator!.onOpenSocialNotifications = () {
+            if (!mounted) return;
+            _router?.go('/notifications');
+          };
           _sessionRevisionSubscription = ref.listenManual(
             accountSessionRevisionProvider,
             (_, _) => _syncMonitors(),

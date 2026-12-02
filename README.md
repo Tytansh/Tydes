@@ -122,8 +122,41 @@ the conservative scheduler's capacity at expected scale, account switching,
 logout/reset, expiry, permission denial, and accepted-vs-delivered behavior on a
 physical iPhone. Safari iPhone WebPush also needs a supported installed Home
 Screen web app and user permission. Do not enable push just because offline or
-simulator tests pass. Email, direct-message and social-event remote pushes are
-not included in this surf-alert-only transport.
+simulator tests pass. Email and direct-message remote pushes are not included
+in this surf-alert transport. Social activity uses the separately gated worker
+below; adding code is not activation or proof of physical-device delivery.
+
+### Social activity notifications (separate, default-off canary)
+
+Likes, follows, reposts and event attendance create account-scoped in-app
+notifications. Comments notify the post author; replies notify the parent
+comment's author (without notifying a person twice for the same comment).
+Self-actions are suppressed. Action retries do not turn read notifications
+unread again. PostgreSQL commits each action and its notification together;
+the local JSON fallback restores the previous state if persistence fails.
+Follow/like/repost/attendance create-and-undo requests share a persistent
+120-per-five-minute and 1,000-per-day account budget, so switching action types
+does not evade abuse limits. Blocking and owned-content deletion remain usable.
+
+The optional social push worker requires `SOCIAL_PUSH_ENABLED=true`, existing
+push delivery/evaluation readiness, and **canary** rollout with the recipient's
+exact immutable account ID. It intentionally does not run in public mode in
+this phase. The existing global/account/device dispatch budgets are shared
+with surf alerts and tests, not increased or duplicated per category.
+
+Only recent, unread activity created after the device enrolled is considered.
+Leased deliveries recheck current verified accounts, live sessions, device
+generation, blocks and the underlying follow/like/repost/join/comment before
+sending. Undoing the action or deleting its content cancels eligibility. No
+historical inbox replay, private post preview, actor name, or chat text is sent
+to the lock screen: the fixed message opens the authenticated Notifications
+inbox. Provider acceptance remains distinct from user-confirmed receipt.
+
+This phase covers `like`, `follow`, `repost`, `event`, `comment` and `reply`.
+Private-message and event-chat pushes still need their own request/membership,
+mute and read checks; they must not be inferred from a social notification.
+Native iOS delivery still requires the separate Apple signing setup and a
+physical-device test. Do not enable public social push based on local tests.
 
 The optional `PUSH_TEST_ENABLED=true` test control works only in canary mode for
 a verified account's current-session-owned **web** registration. One explicit
@@ -138,6 +171,11 @@ receipt while TYDES is closed. Server restart/cancellation may consume a test
 without sending it; this intentionally bounded request is not a durable queue.
 Current-revision markers persist until registration deletion/re-enrolment, so
 cleanup cannot silently reopen a previously consumed one-shot attempt.
+An explicit web-notification tap uses a fixed same-origin destination and a
+bounded opaque event marker to force a document navigation. This clears retained
+Profile/settings overlays even when the tab's previous hash was already Alerts;
+ordinary tab navigation and pull-to-refresh do not use this reload path. A new
+notification is required to test this after updating an older worker version.
 
 Protocol references: [Web Push RFC 8030](https://www.rfc-editor.org/rfc/rfc8030),
 [Apple APNs token authentication](https://developer.apple.com/documentation/usernotifications/establishing-a-token-based-connection-to-apns),

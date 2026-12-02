@@ -2159,26 +2159,28 @@ def test_social_feed_and_create_post(monkeypatch):
     blocked_relationships = client.get("/api/v1/social/relationships")
     assert blocked_relationships.status_code == 401
 
+    target_token = _signup_access_token(monkeypatch, "socialfollowtarget@example.com")
+    target_user_id = store.resolve_session_user(target_token).id
     follow_response = client.post(
-        "/api/v1/social/follows/friend_lina",
+        f"/api/v1/social/follows/{target_user_id}",
         headers={"Authorization": f"Bearer {access_token}"},
     )
     assert follow_response.status_code == 200
-    assert "friend_lina" in follow_response.json()["followed_user_ids"]
+    assert target_user_id in follow_response.json()["followed_user_ids"]
 
     relationships_response = client.get(
         "/api/v1/social/relationships",
         headers={"Authorization": f"Bearer {access_token}"},
     )
     assert relationships_response.status_code == 200
-    assert "friend_lina" in relationships_response.json()["followed_user_ids"]
+    assert target_user_id in relationships_response.json()["followed_user_ids"]
 
     unfollow_response = client.delete(
-        "/api/v1/social/follows/friend_lina",
+        f"/api/v1/social/follows/{target_user_id}",
         headers={"Authorization": f"Bearer {access_token}"},
     )
     assert unfollow_response.status_code == 200
-    assert "friend_lina" not in unfollow_response.json()["followed_user_ids"]
+    assert target_user_id not in unfollow_response.json()["followed_user_ids"]
 
     actor_token = _signup_access_token(monkeypatch, "socialactor@example.com")
 

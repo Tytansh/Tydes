@@ -197,6 +197,24 @@ def notification_payload(event: dict, registration: dict) -> dict:
             "tag": event["id"], "data": data}
 
 
+SOCIAL_PUSH_ACTIVITIES = frozenset({"like", "repost", "event", "follow", "comment", "reply"})
+
+
+def social_notification_payload(event: dict, registration: dict) -> dict:
+    """Fixed social-inbox destination; never expose private content on a lock screen."""
+    if not isinstance(event.get("activity"), str) or event["activity"] not in SOCIAL_PUSH_ACTIVITIES:
+        raise ValueError("Invalid social notification")
+    data = {"type": "social_activity", "activity": event["activity"],
+            "user_id": event["recipient_user_id"], "event_id": event["id"],
+            "installation_id": registration["installation_id"], "generation": registration["generation"]}
+    if any(not isinstance(value, str) or not SAFE_ID.fullmatch(value) for value in data.values()):
+        raise ValueError("Invalid social notification")
+    if not INSTALL_ID.fullmatch(data["installation_id"]) or not INSTALL_ID.fullmatch(data["generation"]):
+        raise ValueError("Invalid social notification")
+    return {"title": "TYDES activity", "body": "You have new activity in TYDES. Open Notifications to review.",
+            "tag": event["id"], "data": data}
+
+
 def send_web(subscription: dict, payload: dict, *, ttl: int) -> PushResult:
     if not web_configuration()[0]:
         return PushResult("unavailable")

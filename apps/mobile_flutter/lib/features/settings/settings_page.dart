@@ -126,6 +126,9 @@ class SettingsPage extends ConsumerWidget {
           _openBlockedUsers(context, ref);
         },
         onPushNotifications: () async {
+          // Do not leave the gear sheet under another imperative modal. A
+          // notification tap must reveal its destination rather than this UI.
+          Navigator.of(context).pop();
           try {
             await ref.read(remotePushCoordinatorProvider).openSettings(context);
           } catch (_) {

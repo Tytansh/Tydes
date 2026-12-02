@@ -156,6 +156,7 @@ class _Fixture {
       sessionRevision: () => revision,
       onRegistered: (value) => registeredAccount = value,
       onOpenAlerts: () => opens++,
+      onOpenSocialNotifications: () => socialOpens++,
     );
   }
   final repository = _Repository();
@@ -168,6 +169,7 @@ class _Fixture {
   int revision = 0;
   String? registeredAccount;
   int opens = 0;
+  int socialOpens = 0;
   late RemotePushController controller;
   Future<void> ready() async {
     await controller.syncAccount(profile, revision);
@@ -193,6 +195,19 @@ Map<String, String> _open(PushOptInRecord record, {String event = 'event_1'}) =>
       'installation_id': record.installationId,
       'generation': record.generation,
     };
+
+Map<String, String> _socialOpen(
+  PushOptInRecord record, {
+  String event = 'activity_1',
+  String activity = 'like',
+}) => {
+  'type': 'social_activity',
+  'activity': activity,
+  'user_id': record.accountId,
+  'event_id': event,
+  'installation_id': record.installationId,
+  'generation': record.generation,
+};
 
 class _Runtime implements RemotePushRuntime {
   int syncs = 0;
@@ -715,6 +730,83 @@ void main() {
     },
   );
 
+  test(
+    'social taps open Notifications once without using injected targets',
+    () async {
+      final f = _Fixture();
+      addTearDown(f.dispose);
+      await f.enroll();
+      for (final activity in socialPushActivities) {
+        final value = _socialOpen(
+          f.record,
+          event: 'activity_$activity',
+          activity: activity,
+        );
+        f.platform.events.add({...value, 'url': 'https://attacker.invalid'});
+        f.platform.events.add(value);
+      }
+      await Future<void>.delayed(Duration.zero);
+      expect(f.socialOpens, 6);
+      expect(f.opens, 0);
+    },
+  );
+
+  test(
+    'social taps reject stale bindings, wrong accounts and unknown activities',
+    () async {
+      final f = _Fixture();
+      addTearDown(f.dispose);
+      await f.enroll();
+      final value = _socialOpen(f.record);
+      for (final changes in [
+        {'user_id': 'account_b'},
+        {'installation_id': 'another_installation'},
+        {'generation': 'wrong_generation'},
+        {'activity': 'message'},
+        {'activity': ''},
+        {'event_id': '../notifications'},
+        {'type': 'unknown'},
+      ]) {
+        f.platform.events.add({...value, ...changes});
+      }
+      await Future<void>.delayed(Duration.zero);
+      expect(f.socialOpens, 0);
+      expect(f.opens, 0);
+      // Invalid requests must not consume the valid event's deduplication slot.
+      f.platform.events.add(value);
+      await Future<void>.delayed(Duration.zero);
+      expect(f.socialOpens, 1);
+      await f.controller.beforeSessionEnds();
+      f.platform.events.add({...value, 'event_id': 'after_logout'});
+      await Future<void>.delayed(Duration.zero);
+      expect(f.socialOpens, 1);
+    },
+  );
+
+  test(
+    'social cold start checks the saved account binding before routing',
+    () async {
+      final f = _Fixture();
+      addTearDown(f.dispose);
+      const record = PushOptInRecord(
+        accountId: 'account_a',
+        registrationId: 'push_previous',
+        installationId: 'installation_0001',
+        generation: 'generation_000001',
+      );
+      f.store.value = record.encode();
+      f.platform.statusValue = const PushPlatformStatus(
+        supported: true,
+        permission: 'granted',
+      );
+      f.platform.coldStart = _socialOpen(record, activity: 'event');
+      await f.controller.syncAccount(f.profile, f.revision);
+      expect(f.socialOpens, 1);
+      expect(f.opens, 0);
+      expect(f.platform.enables, [false]);
+    },
+  );
+
   test('another account never inherits a saved opt-in', () async {
     final f = _Fixture();
     addTearDown(f.dispose);
@@ -982,5 +1074,46 @@ void main() {
       expect(tester.takeException(), isNull);
       expect(f.repository.tests, isEmpty);
     });
+  }
+
+  for (final social in [false, true]) {
+    testWidgets(
+      'validated ${social ? 'social' : 'surf'} tap removes only its own Push settings dialog',
+      (tester) async {
+        final f = _Fixture();
+        addTearDown(f.dispose);
+        f.platform.statusValue = const PushPlatformStatus(
+          supported: true,
+          permission: 'granted',
+          enabled: true,
+        );
+        await f.enroll();
+        late BuildContext pageContext;
+        await tester.pumpWidget(
+          MaterialApp(
+            home: Builder(
+              builder: (context) {
+                pageContext = context;
+                return const Scaffold(body: Text('Underlying page'));
+              },
+            ),
+          ),
+        );
+        unawaited(f.controller.showSettings(pageContext));
+        await tester.pumpAndSettle();
+        expect(find.byType(PushNotificationSettingsDialog), findsOneWidget);
+        // A stale account must not dismiss a live modal or route anywhere.
+        final payload = social ? _socialOpen(f.record) : _open(f.record);
+        f.platform.events.add({...payload, 'user_id': 'another_account'});
+        await tester.pumpAndSettle();
+        expect(find.byType(PushNotificationSettingsDialog), findsOneWidget);
+        f.platform.events.add(payload);
+        await tester.pumpAndSettle();
+        expect(find.byType(PushNotificationSettingsDialog), findsNothing);
+        expect(find.text('Underlying page'), findsOneWidget);
+        expect(social ? f.socialOpens : f.opens, 1);
+        expect(tester.takeException(), isNull);
+      },
+    );
   }
 }

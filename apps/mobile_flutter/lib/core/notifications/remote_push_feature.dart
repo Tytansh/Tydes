@@ -18,6 +18,7 @@ RemotePushRuntime createRemotePushRuntime(
   Ref ref,
   PushPreferenceStore store,
   VoidCallback onOpen,
+  VoidCallback onOpenSocialNotifications,
 ) => RemotePushController(
   repository: ref.read(surfRepositoryProvider),
   platform: createPushPlatform(),
@@ -29,6 +30,7 @@ RemotePushRuntime createRemotePushRuntime(
   onRegistered: (account) =>
       ref.read(remotePushRegisteredAccountProvider.notifier).state = account,
   onOpenAlerts: onOpen,
+  onOpenSocialNotifications: onOpenSocialNotifications,
 );
 
 /// Account-scoped orchestration. No token, endpoint, or encryption secret is
@@ -42,13 +44,15 @@ class RemotePushController extends ChangeNotifier implements RemotePushRuntime {
     required int Function() sessionRevision,
     required void Function(String?) onRegistered,
     required VoidCallback onOpenAlerts,
+    VoidCallback? onOpenSocialNotifications,
   }) : _repository = repository,
        _platform = platform,
        _store = store,
        _currentProfile = currentProfile,
        _sessionRevision = sessionRevision,
        _onRegistered = onRegistered,
-       _onOpenAlerts = onOpenAlerts {
+       _onOpenAlerts = onOpenAlerts,
+       _onOpenSocialNotifications = onOpenSocialNotifications {
     _openedSubscription = _platform.opened.listen(_handleOpen);
     _tokenSubscription = _platform.tokenChanges.listen(
       (token) => unawaited(_refreshToken(token)),
@@ -62,6 +66,7 @@ class RemotePushController extends ChangeNotifier implements RemotePushRuntime {
   final int Function() _sessionRevision;
   final void Function(String?) _onRegistered;
   final VoidCallback _onOpenAlerts;
+  final VoidCallback? _onOpenSocialNotifications;
   late final StreamSubscription<Map<String, String>> _openedSubscription;
   late final StreamSubscription<Map<String, dynamic>> _tokenSubscription;
   UserProfile? _owner;
@@ -78,6 +83,7 @@ class RemotePushController extends ChangeNotifier implements RemotePushRuntime {
   PushPlatformStatus? platformStatus;
   PushOptInRecord? _record;
   final Set<String> _openedEventIds = {};
+  final Set<Route<dynamic>> _settingsDialogRoutes = {};
   Future<void> _preferenceWrites = Future<void>.value();
 
   Future<void> _writePreference(Future<void> Function() operation) {
@@ -200,7 +206,9 @@ class RemotePushController extends ChangeNotifier implements RemotePushRuntime {
         _record = null;
       }
       if (!_current || _record == null) return;
-      if (initial != null && _acceptOpen(initial, _record!)) _onOpenAlerts();
+      if (initial != null && _acceptOpen(initial, _record!)) {
+        _openPayload(initial);
+      }
       await _prepare(operation);
       if (operation != _operation || !_current) return;
       // Restoring an explicit opt-in never opens an OS permission prompt.
@@ -512,12 +520,29 @@ class RemotePushController extends ChangeNotifier implements RemotePushRuntime {
   void _handleOpen(Map<String, String> payload) {
     final record = _record;
     if (!_registered || record == null || !_acceptOpen(payload, record)) return;
-    _onOpenAlerts();
+    _openPayload(payload);
+  }
+
+  void _openPayload(Map<String, String> payload) {
+    // Native notification taps can arrive while this imperative dialog is
+    // open. Remove only our own route, never unrelated page/editor routes.
+    for (final route in Set<Route<dynamic>>.of(_settingsDialogRoutes)) {
+      final navigator = route.navigator;
+      if (navigator != null && route.isActive) navigator.removeRoute(route);
+    }
+    if (payload['type'] == 'social_activity') {
+      _onOpenSocialNotifications?.call();
+    } else {
+      _onOpenAlerts();
+    }
   }
 
   bool _acceptOpen(Map<String, String> payload, PushOptInRecord record) {
     if (!_current ||
-        payload['type'] != 'surf_alert' ||
+        (payload['type'] != 'surf_alert' &&
+            payload['type'] != 'social_activity') ||
+        (payload['type'] == 'social_activity' &&
+            !socialPushActivities.contains(payload['activity'])) ||
         payload['user_id'] != record.accountId ||
         payload['installation_id'] != record.installationId ||
         payload['generation'] != record.generation ||
@@ -536,10 +561,20 @@ class RemotePushController extends ChangeNotifier implements RemotePushRuntime {
     await syncAccount(_currentProfile(), _sessionRevision());
     if (!_current || !context.mounted) return;
     unawaited(prepare());
-    await showDialog<void>(
-      context: context,
-      builder: (_) => PushNotificationSettingsDialog(controller: this),
-    );
+    Route<dynamic>? settingsRoute;
+    try {
+      await showDialog<void>(
+        context: context,
+        routeSettings: const RouteSettings(name: 'tydes-push-settings'),
+        builder: (dialogContext) {
+          settingsRoute = ModalRoute.of(dialogContext);
+          if (settingsRoute != null) _settingsDialogRoutes.add(settingsRoute!);
+          return PushNotificationSettingsDialog(controller: this);
+        },
+      );
+    } finally {
+      _settingsDialogRoutes.remove(settingsRoute);
+    }
   }
 
   @override

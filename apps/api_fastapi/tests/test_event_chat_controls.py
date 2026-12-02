@@ -274,7 +274,7 @@ def test_postgres_event_and_account_deletion_clean_only_relevant_preferences(sql
         CREATE TABLE social_comments (id TEXT, post_id TEXT, user_id TEXT, payload TEXT);
         CREATE TABLE social_event_messages (id TEXT, post_id TEXT, user_id TEXT);
         CREATE TABLE social_comment_likes (user_id TEXT, comment_id TEXT);
-        CREATE TABLE social_notifications (recipient_user_id TEXT, actor_user_id TEXT);
+        CREATE TABLE social_notifications (recipient_user_id TEXT, actor_user_id TEXT, payload TEXT);
         CREATE TABLE social_reports (reporter_user_id TEXT);
     """)
     monkeypatch.setattr(media_uploads, "upload_ledger", SimpleNamespace(queue_chat_scope_deletion=lambda *args, **kwargs: None))

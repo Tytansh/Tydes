@@ -1911,19 +1911,34 @@ class DemoStore:
         normalized_user_id = followed_user_id.strip()
         if not normalized_user_id or normalized_user_id == self.user.id:
             return self.social_relationship_state()
-        if self.postgres_social is not None:
-            if following:
-                self.postgres_social.set_block(self.user.id, normalized_user_id, False)
-            self.postgres_social.set_follow(self.user.id, normalized_user_id, following)
-            self._set_follow_notification(normalized_user_id, following)
-            return self.social_relationship_state()
         if following:
-            self.blocked_user_ids.discard(normalized_user_id)
-            self.followed_user_ids.add(normalized_user_id)
-        else:
-            self.followed_user_ids.discard(normalized_user_id)
-        self._set_follow_notification(normalized_user_id, following)
-        self._save_state()
+            target = self.get_auth_user_by_id(normalized_user_id)
+            if (self.user.banned or target is None or target.banned
+                    or self.user.id in self._blocked_user_ids_for(normalized_user_id)):
+                return self.social_relationship_state()
+        notification = self._follow_notification(normalized_user_id)
+        if self.postgres_social is not None:
+            self.postgres_social.set_follow(
+                self.user.id, normalized_user_id, following, notification=notification,
+            )
+            return self.social_relationship_state()
+        with self._state_lock:
+            previous_blocks = self.blocked_user_ids.copy()
+            previous_follows = self.followed_user_ids.copy()
+            previous_notifications = self.social_notifications
+            if following:
+                self.blocked_user_ids.discard(normalized_user_id)
+                self.followed_user_ids.add(normalized_user_id)
+            else:
+                self.followed_user_ids.discard(normalized_user_id)
+            self._sync_local_activity_notification(notification, following)
+            try:
+                self._save_state()
+            except Exception:
+                self.blocked_user_ids = previous_blocks
+                self.followed_user_ids = previous_follows
+                self.social_notifications = previous_notifications
+                raise
         return self.social_relationship_state()
 
     def set_user_block(self, blocked_user_id: str, blocked: bool) -> dict[str, list[str]]:
@@ -2264,6 +2279,9 @@ class DemoStore:
         self.comments = [
             comment for comment in self.comments if comment.post_id != post_id
         ]
+        self.social_notifications = [
+            item for item in self.social_notifications if item.post_id != post_id
+        ]
         self.liked_post_ids.discard(post_id)
         self.reposts = [item for item in self.reposts if item.post_id != post_id]
         self.rsvp_post_ids.discard(post_id)
@@ -2335,19 +2353,29 @@ class DemoStore:
         )
 
     def set_post_like(self, post_id: str, liked: bool) -> SocialEngagementState | None:
-        post = self.get_post(post_id)
+        post = self._get_engagement_post(post_id)
         if post is None:
             return None
+        notification = self._post_activity_notification(post, "like")
         if self.postgres_social is not None:
-            self.postgres_social.set_post_like(self.user.id, post_id, liked)
-            self._set_post_like_notification(post, liked)
+            self.postgres_social.set_post_like(
+                self.user.id, post_id, liked, notification=notification,
+            )
             return self.social_engagement_state()
-        if liked:
-            self.liked_post_ids.add(post_id)
-        else:
-            self.liked_post_ids.discard(post_id)
-        self._set_post_like_notification(post, liked)
-        self._save_state()
+        with self._state_lock:
+            previous_likes = self.liked_post_ids.copy()
+            previous_notifications = self.social_notifications
+            if liked:
+                self.liked_post_ids.add(post_id)
+            else:
+                self.liked_post_ids.discard(post_id)
+            self._sync_local_activity_notification(notification, liked)
+            try:
+                self._save_state()
+            except Exception:
+                self.liked_post_ids = previous_likes
+                self.social_notifications = previous_notifications
+                raise
         return self.social_engagement_state()
 
     def set_post_repost(self, post_id: str, reposted: bool) -> SocialEngagementState | None:
@@ -2415,19 +2443,24 @@ class DemoStore:
         post = self.get_visible_post(post_id, self.user.id)
         if post is None or self.user.banned:
             return None
-        if self.user.id in self._blocked_user_ids_for(post.user_id):
+        if self._social_interaction_blocked(post.user_id):
             return None
+        return post
+
+    def _social_interaction_blocked(self, other_user_id: str) -> bool:
+        if (other_user_id in self._blocked_user_ids_for(self.user.id)
+                or self.user.id in self._blocked_user_ids_for(other_user_id)):
+            return True
         if self.postgres_social is None:
             from app.core.direct_messages import JsonDirectMessageRepository
             blocked = JsonDirectMessageRepository(
                 Path(self.state_file).with_name("direct_messages.json")
             ).blocked_users_either_direction(self.user.id)
-            if post.user_id in blocked:
-                return None
-        return post
+            return other_user_id in blocked
+        return False
 
     def _post_activity_notification(
-        self, post: SocialPost, activity: Literal["event", "repost"],
+        self, post: SocialPost, activity: Literal["event", "repost", "like"],
     ) -> SocialNotification | None:
         if post.user_id == self.user.id:
             return None
@@ -2442,6 +2475,8 @@ class DemoStore:
             actor_premium=self.user.premium,
             type=activity,
             message=("joined your event." if activity == "event" else
+                     "liked your event." if activity == "like" and is_event else
+                     "liked your post." if activity == "like" else
                      "reposted your event." if is_event else "reposted your post."),
             post_id=post.id,
             preview=post.body,
@@ -2648,10 +2683,15 @@ class DemoStore:
         text: str,
         reply_to_comment_id: str | None,
     ) -> SocialEngagementState | None:
-        if self.get_post(post_id) is None:
+        post = self._get_engagement_post(post_id)
+        if post is None:
             return None
-        if reply_to_comment_id is not None and self.get_comment(reply_to_comment_id) is None:
-            return None
+        parent = None
+        if reply_to_comment_id is not None:
+            parent = self.get_comment(reply_to_comment_id)
+            if (parent is None or parent.post_id != post_id
+                    or self._social_interaction_blocked(parent.user_id)):
+                return None
         comment = SocialComment(
             id=comment_id,
             post_id=post_id,
@@ -2664,12 +2704,57 @@ class DemoStore:
             reply_to_comment_id=reply_to_comment_id,
             created_at=datetime.now(timezone.utc),
         )
+        notifications = self._comment_activity_notifications(post, comment, parent)
         if self.postgres_social is not None:
-            self.postgres_social.save_comment(comment)
+            self.postgres_social.save_comment(comment, notifications=notifications, activity=True)
             return self.social_engagement_state()
-        self.comments.append(comment)
-        self._save_state()
+        with self._state_lock:
+            previous = next((item for item in self.comments if item.id == comment_id), None)
+            if previous is not None:
+                if (previous.post_id != post_id or previous.user_id != self.user.id
+                        or previous.text != text or previous.reply_to_comment_id != reply_to_comment_id):
+                    from fastapi import HTTPException
+                    raise HTTPException(409, "This comment retry has different content.")
+                return self.social_engagement_state()
+            original_comments = self.comments
+            original_notifications = self.social_notifications
+            self.comments = [*self.comments, comment]
+            for notification in notifications:
+                self._sync_local_activity_notification(notification, True)
+            try:
+                self._save_state()
+            except Exception:
+                self.comments = original_comments
+                self.social_notifications = original_notifications
+                raise
         return self.social_engagement_state()
+
+    def _comment_activity_notifications(
+        self, post: SocialPost, comment: SocialComment, parent: SocialComment | None,
+    ) -> tuple[SocialNotification, ...]:
+        recipients = {post.user_id: "comment"}
+        if parent is not None:
+            recipients[parent.user_id] = "reply"
+        notifications = []
+        for recipient, activity in recipients.items():
+            if recipient == self.user.id or self._social_interaction_blocked(recipient):
+                continue
+            notifications.append(SocialNotification(
+                id=f"notif_{activity}_{comment.id}_{recipient}",
+                recipient_user_id=recipient,
+                actor_user_id=self.user.id,
+                actor_name=self.user.display_name or self.user.handle or "Someone",
+                actor_handle=self.user.handle or None,
+                actor_avatar_url=self.user.avatar_url,
+                actor_premium=self.user.premium,
+                type=activity,
+                message="replied to your comment." if activity == "reply" else "commented on your post.",
+                post_id=post.id,
+                comment_id=comment.id,
+                preview=comment.text,
+                created_at=comment.created_at,
+            ))
+        return tuple(notifications)
 
     def delete_comment(self, comment_id: str) -> SocialEngagementState | None:
         comment = self.get_comment(comment_id)
@@ -2682,13 +2767,26 @@ class DemoStore:
         if self.postgres_social is not None:
             self.postgres_social.delete_comment_tree(comment_id)
             return self.social_engagement_state()
-        self.comments = [
-            item
-            for item in self.comments
-            if item.id != comment_id and item.reply_to_comment_id != comment_id
-        ]
-        self.liked_comment_ids.discard(comment_id)
-        self._save_state()
+        with self._state_lock:
+            removed = {comment_id}
+            while True:
+                descendants = {item.id for item in self.comments if item.reply_to_comment_id in removed}
+                if descendants <= removed:
+                    break
+                removed.update(descendants)
+            original_comments = self.comments
+            original_notifications = self.social_notifications
+            original_likes = self.liked_comment_ids.copy()
+            self.comments = [item for item in self.comments if item.id not in removed]
+            self.social_notifications = [item for item in self.social_notifications if item.comment_id not in removed]
+            self.liked_comment_ids.difference_update(removed)
+            try:
+                self._save_state()
+            except Exception:
+                self.comments = original_comments
+                self.social_notifications = original_notifications
+                self.liked_comment_ids = original_likes
+                raise
         return self.social_engagement_state()
 
     def set_comment_like(
@@ -2829,50 +2927,20 @@ class DemoStore:
                 raise
             return updated
 
-    def _set_follow_notification(self, recipient_user_id: str, active: bool) -> None:
-        notification_id = f"notif_follow_{self.user.id}_{recipient_user_id}"
-        if not active:
-            self._delete_social_notification(notification_id)
-            return
-        self._save_social_notification(
-            SocialNotification(
-                id=notification_id,
-                recipient_user_id=recipient_user_id,
-                actor_user_id=self.user.id,
-                actor_name=self.user.display_name or self.user.handle or "Someone",
-                actor_handle=self.user.handle or None,
-                actor_avatar_url=self.user.avatar_url,
-                actor_premium=self.user.premium,
-                type="follow",
-                message="started following you.",
-                post_id=None,
-                preview=None,
-                created_at=datetime.now(timezone.utc),
-            )
-        )
-
-    def _set_post_like_notification(self, post: SocialPost, active: bool) -> None:
-        notification_id = f"notif_like_{self.user.id}_{post.id}"
-        if not active:
-            self._delete_social_notification(notification_id)
-            return
-        if post.user_id == self.user.id:
-            return
-        self._save_social_notification(
-            SocialNotification(
-                id=notification_id,
-                recipient_user_id=post.user_id,
-                actor_user_id=self.user.id,
-                actor_name=self.user.display_name or self.user.handle or "Someone",
-                actor_handle=self.user.handle or None,
-                actor_avatar_url=self.user.avatar_url,
-                actor_premium=self.user.premium,
-                type="like",
-                message="liked your post.",
-                post_id=post.id,
-                preview=post.body,
-                created_at=datetime.now(timezone.utc),
-            )
+    def _follow_notification(self, recipient_user_id: str) -> SocialNotification:
+        return SocialNotification(
+            id=f"notif_follow_{self.user.id}_{recipient_user_id}",
+            recipient_user_id=recipient_user_id,
+            actor_user_id=self.user.id,
+            actor_name=self.user.display_name or self.user.handle or "Someone",
+            actor_handle=self.user.handle or None,
+            actor_avatar_url=self.user.avatar_url,
+            actor_premium=self.user.premium,
+            type="follow",
+            message="started following you.",
+            post_id=None,
+            preview=None,
+            created_at=datetime.now(timezone.utc),
         )
 
     def _save_social_notification(self, notification: SocialNotification) -> None:

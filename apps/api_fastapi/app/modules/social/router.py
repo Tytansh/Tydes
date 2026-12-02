@@ -301,11 +301,13 @@ def mark_notifications_read(
 
 @router.post("/follows/{user_id}")
 def follow_user(user_id: str, _user=Depends(require_authenticated_user)):
+    _limit_social_engagement(_user.id)
     return store.set_user_follow(user_id, True)
 
 
 @router.delete("/follows/{user_id}")
 def unfollow_user(user_id: str, _user=Depends(require_authenticated_user)):
+    _limit_social_engagement(_user.id)
     return store.set_user_follow(user_id, False)
 
 
@@ -379,6 +381,7 @@ def get_post_media_dimensions(
 
 @router.post("/posts/{post_id}/likes")
 def like_post(post_id: str, _user=Depends(require_authenticated_user)):
+    _limit_social_engagement(_user.id)
     state = store.set_post_like(post_id, True)
     if state is None:
         raise HTTPException(status_code=404, detail="Post not found.")
@@ -400,6 +403,7 @@ def delete_post(post_id: str, user=Depends(require_authenticated_user)):
 
 @router.delete("/posts/{post_id}/likes")
 def unlike_post(post_id: str, _user=Depends(require_authenticated_user)):
+    _limit_social_engagement(_user.id)
     state = store.set_post_like(post_id, False)
     if state is None:
         raise HTTPException(status_code=404, detail="Post not found.")
@@ -408,6 +412,7 @@ def unlike_post(post_id: str, _user=Depends(require_authenticated_user)):
 
 @router.post("/posts/{post_id}/reposts")
 def repost_post(post_id: str, _user=Depends(require_authenticated_user)):
+    _limit_social_engagement(_user.id)
     state = store.set_post_repost(post_id, True)
     if state is None:
         raise HTTPException(status_code=404, detail="Post not found.")
@@ -416,6 +421,7 @@ def repost_post(post_id: str, _user=Depends(require_authenticated_user)):
 
 @router.delete("/posts/{post_id}/reposts")
 def unrepost_post(post_id: str, _user=Depends(require_authenticated_user)):
+    _limit_social_engagement(_user.id)
     state = store.set_post_repost(post_id, False)
     if state is None:
         raise HTTPException(status_code=404, detail="Post not found.")
@@ -424,6 +430,7 @@ def unrepost_post(post_id: str, _user=Depends(require_authenticated_user)):
 
 @router.post("/posts/{post_id}/rsvp")
 def join_event(post_id: str, _user=Depends(require_authenticated_user)):
+    _limit_social_engagement(_user.id)
     state = store.set_event_rsvp(post_id, True)
     if state is None:
         raise HTTPException(status_code=404, detail="Event post not found.")
@@ -432,6 +439,7 @@ def join_event(post_id: str, _user=Depends(require_authenticated_user)):
 
 @router.delete("/posts/{post_id}/rsvp")
 def leave_event(post_id: str, _user=Depends(require_authenticated_user)):
+    _limit_social_engagement(_user.id)
     state = store.set_event_rsvp(post_id, False)
     if state is None:
         raise HTTPException(status_code=404, detail="Event post not found.")
@@ -995,6 +1003,16 @@ def _positive_env(name: str, default: int) -> int:
     except ValueError:
         return default
     return value if value > 0 else default
+
+
+def _limit_social_engagement(user_id: str) -> None:
+    # One shared account budget across creating AND undoing activity. Separate
+    # endpoint buckets would let a toggle loop continually recreate inbox rows.
+    # The existing persistent limiter fails closed across replicas/restarts.
+    api_rate_limiter.enforce(
+        RateLimitRule("social:engagement:user:5min", user_id, 120, 5 * 60),
+        RateLimitRule("social:engagement:user:day", user_id, 1000, 24 * 60 * 60),
+    )
 
 
 def _limit_user_action(

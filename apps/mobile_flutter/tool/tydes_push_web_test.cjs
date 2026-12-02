@@ -234,6 +234,14 @@ function testPayload(generation = GENERATION) {
   }};
 }
 
+function socialPayload(activity = 'like', generation = GENERATION) {
+  return {title: 'PRIVATE NAME', body: 'PRIVATE MESSAGE', data: {
+    type: 'social_activity', activity, generation, installation_id: 'installation_123456789',
+    user_id: 'user_test', event_id: `social_${activity}`, url: 'https://evil.invalid/steal',
+    actor_name: 'PRIVATE NAME', message: 'PRIVATE MESSAGE', post_id: 'private_post',
+  }};
+}
+
 test('loading the bridge is passive and never reads credentials or requests permission', () => {
   const harness = bridge();
   assert.deepEqual(harness.value.calls, []);
@@ -552,11 +560,68 @@ test('diagnostic push still rejects unknown types, invalid IDs and inactive gene
 test('diagnostic notification tap keeps the fixed authenticated Alerts route', async () => {
   const harness = worker();
   activate(harness.value);
-  await harness.click({type: 'push_test', generation: GENERATION, url: 'https://evil.invalid/steal'});
-  assert.deepEqual(harness.value.opened, ['https://tydes.io/#/alerts']);
+  await harness.click({type: 'push_test', generation: GENERATION, event_id: 'test_123', url: 'https://evil.invalid/steal'});
+  assert.deepEqual(harness.value.opened, ['https://tydes.io/?tydes_push_open=test_123#/alerts']);
   activate(harness.value, OLD_GENERATION);
-  await harness.click({type: 'push_test', generation: GENERATION});
+  await harness.click({type: 'push_test', generation: GENERATION, event_id: 'test_123'});
   assert.equal(harness.value.opened.length, 1);
+});
+
+test('all social activities show fixed private-safe copy without trusting presentation fields', async () => {
+  const harness = worker();
+  activate(harness.value);
+  for (const activity of ['like', 'repost', 'event', 'follow', 'comment', 'reply']) {
+    await harness.push(socialPayload(activity));
+  }
+  assert.equal(harness.value.shown.length, 6);
+  for (const notification of harness.value.shown) {
+    assert.equal(notification.title, 'TYDES activity');
+    assert.equal(notification.options.body, 'You have new activity in TYDES. Open Notifications to review.');
+    assert.equal(notification.options.data.type, 'social_activity');
+    assert.equal(JSON.stringify(notification).includes('PRIVATE'), false);
+    assert.equal(JSON.stringify(notification).includes('user_test'), false);
+    assert.equal(JSON.stringify(notification).includes('private_post'), false);
+    assert.equal(JSON.stringify(notification).includes('evil.invalid'), false);
+  }
+  assert.deepEqual(harness.value.logs, []);
+});
+
+test('social push rejects unknown categories, IDs and inactive or stale bindings', async () => {
+  const harness = worker();
+  activate(harness.value);
+  for (const activity of [null, '', 'message', 'LIKE', '../settings']) {
+    await harness.push(socialPayload(activity));
+  }
+  for (const change of [{user_id: null}, {event_id: '<event>'}, {installation_id: 'short'}, {generation: OLD_GENERATION}]) {
+    await harness.push({data: {...socialPayload().data, ...change}});
+  }
+  harness.value.data.set('binding', {generation: GENERATION, phase: 'pending'});
+  await harness.push(socialPayload());
+  harness.value.data.delete('binding');
+  await harness.push(socialPayload());
+  assert.equal(harness.value.shown.length, 0);
+});
+
+test('social taps open only the fixed same-origin Notifications inbox', async () => {
+  const harness = worker();
+  activate(harness.value);
+  await harness.click({type: 'social_activity', generation: GENERATION, event_id: 'social_event_123', url: 'https://evil.invalid/steal'});
+  assert.deepEqual(harness.value.opened, ['https://tydes.io/?tydes_push_open=social_event_123#/notifications']);
+  harness.value.windows = [{url: 'https://tydes.io/#/feed', async navigate(url) { harness.value.navigated.push(url); }, async focus() { harness.value.focused.push(true); }}];
+  await harness.click({type: 'social_activity', generation: GENERATION, event_id: 'social_event_456', url: '/#/messages'});
+  assert.deepEqual(harness.value.navigated, ['https://tydes.io/?tydes_push_open=social_event_456#/notifications']);
+  assert.deepEqual(harness.value.focused, [true]);
+});
+
+test('unknown notification types and stale social taps cannot navigate', async () => {
+  const harness = worker();
+  activate(harness.value);
+  await harness.click({generation: GENERATION});
+  await harness.click({type: 'message', generation: GENERATION, event_id: 'event_test'});
+  activate(harness.value, OLD_GENERATION);
+  await harness.click({type: 'social_activity', generation: GENERATION, event_id: 'event_test'});
+  assert.deepEqual(harness.value.opened, []);
+  assert.deepEqual(harness.value.navigated, []);
 });
 
 test('worker IDB open and transaction failures fail closed', async () => {
@@ -606,8 +671,8 @@ test('worker rejects malformed, oversized and identifier-injection payloads', as
 test('notification taps use the fixed same-origin Alerts route, ignoring payload URL', async () => {
   const harness = worker();
   activate(harness.value);
-  await harness.click({generation: GENERATION, url: 'https://evil.invalid/steal'});
-  assert.deepEqual(harness.value.opened, ['https://tydes.io/#/alerts']);
+  await harness.click({type: 'surf_alert', generation: GENERATION, event_id: 'event_test', url: 'https://evil.invalid/steal'});
+  assert.deepEqual(harness.value.opened, ['https://tydes.io/?tydes_push_open=event_test#/alerts']);
   assert.equal(harness.value.closed, 1);
 });
 
@@ -618,8 +683,8 @@ test('notification tap navigates/focuses only a same-origin existing window', as
     {url: 'https://evil.invalid', navigate() { throw new Error('Cross-origin navigation forbidden'); }},
     {url: 'https://tydes.io/#/feed', async navigate(url) { harness.value.navigated.push(url); }, async focus() { harness.value.focused.push(true); }},
   ];
-  await harness.click({generation: GENERATION, url: 'javascript:alert(1)'});
-  assert.deepEqual(harness.value.navigated, ['https://tydes.io/#/alerts']);
+  await harness.click({type: 'surf_alert', generation: GENERATION, event_id: 'event_test', url: 'javascript:alert(1)'});
+  assert.deepEqual(harness.value.navigated, ['https://tydes.io/?tydes_push_open=event_test#/alerts']);
   assert.deepEqual(harness.value.focused, [true]);
   assert.deepEqual(harness.value.opened, []);
 });
@@ -627,11 +692,52 @@ test('notification tap navigates/focuses only a same-origin existing window', as
 test('stale, pending, or missing bindings cannot navigate after notification tap', async () => {
   const harness = worker();
   activate(harness.value, OLD_GENERATION);
-  await harness.click({generation: GENERATION});
+  await harness.click({type: 'surf_alert', generation: GENERATION, event_id: 'event_test'});
   harness.value.data.set('binding', {generation: GENERATION, phase: 'pending'});
-  await harness.click({generation: GENERATION});
+  await harness.click({type: 'surf_alert', generation: GENERATION, event_id: 'event_test'});
   harness.value.data.delete('binding');
-  await harness.click({generation: GENERATION});
+  await harness.click({type: 'surf_alert', generation: GENERATION, event_id: 'event_test'});
+  assert.deepEqual(harness.value.opened, []);
+  assert.deepEqual(harness.value.navigated, []);
+});
+
+test('explicit push tap navigates a new document even from Alerts with Profile and a settings modal retained', async () => {
+  const harness = worker();
+  activate(harness.value);
+  const ui = {url: 'https://tydes.io/#/alerts', tab: 'Profile', modal: 'Push notifications', documentLoads: 0};
+  harness.value.windows = [{
+    get url() { return ui.url; },
+    async navigate(url) {
+      const previous = new URL(ui.url);
+      const next = new URL(url);
+      if (previous.pathname !== next.pathname || previous.search !== next.search) {
+        ui.documentLoads++;
+        ui.modal = null;
+        ui.tab = next.hash === '#/alerts' ? 'Alerts' : 'Notifications';
+      }
+      ui.url = url;
+    },
+    async focus() { harness.value.focused.push(true); },
+  }];
+  await harness.click({type: 'push_test', generation: GENERATION, event_id: 'test_first'});
+  assert.equal(ui.documentLoads, 1);
+  assert.equal(ui.tab, 'Alerts');
+  assert.equal(ui.modal, null);
+  ui.tab = 'Profile';
+  ui.modal = 'Push notifications';
+  await harness.click({type: 'push_test', generation: GENERATION, event_id: 'test_second'});
+  assert.equal(ui.documentLoads, 2);
+  assert.equal(ui.tab, 'Alerts');
+  assert.equal(ui.modal, null);
+  assert.equal(new URL(ui.url).searchParams.get('tydes_push_open'), 'test_second');
+});
+
+test('notification click rejects missing or injected event IDs before any navigation', async () => {
+  const harness = worker();
+  activate(harness.value);
+  for (const eventId of [null, undefined, '../settings', 'https://evil.invalid', 'x'.repeat(161)]) {
+    await harness.click({type: 'push_test', generation: GENERATION, event_id: eventId});
+  }
   assert.deepEqual(harness.value.opened, []);
   assert.deepEqual(harness.value.navigated, []);
 });

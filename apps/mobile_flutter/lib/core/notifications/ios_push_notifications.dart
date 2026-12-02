@@ -3,6 +3,8 @@ import 'dart:async';
 import 'package:flutter/foundation.dart';
 import 'package:flutter/services.dart';
 
+import 'push_models.dart';
+
 enum IosPushAuthorization {
   notDetermined,
   denied,
@@ -178,15 +180,22 @@ class IosPushNotifications {
   }
 
   static Map<String, String>? _openedPayload(Map<Object?, Object?> value) {
-    if (value['type'] != 'surf_alert') return null;
-    final result = <String, String>{'type': 'surf_alert'};
+    final type = value['type'];
+    if (type != 'surf_alert' && type != 'social_activity') return null;
+    final activity = value['activity'];
+    if (type == 'social_activity' && !socialPushActivities.contains(activity)) {
+      return null;
+    }
+    final result = <String, String>{
+      'type': type as String,
+      if (type == 'social_activity') 'activity': activity as String,
+    };
     for (final key in [
       'user_id',
-      'alert_id',
-      'spot_id',
       'event_id',
       'installation_id',
       'generation',
+      if (type == 'surf_alert') ...['alert_id', 'spot_id'],
     ]) {
       final identifier = value[key];
       if (identifier is! String ||

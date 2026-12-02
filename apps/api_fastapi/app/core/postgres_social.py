@@ -691,9 +691,31 @@ class PostgresSocialRepository:
             return None
         return SocialComment.model_validate(_payload_dict(row["payload"]))
 
-    def save_comment(self, comment: SocialComment) -> None:
+    def save_comment(
+        self, comment: SocialComment, *, notifications: tuple[SocialNotification, ...] = (),
+        activity: bool = False,
+    ) -> None:
         payload = comment.model_dump(mode="json")
-        with self._connect() as connection:
+        with self._connect() as connection, connection.transaction():
+            if activity:
+                previous = connection.execute(
+                    "SELECT payload FROM social_comments WHERE id = %s", (comment.id,),
+                ).fetchone()
+                if previous is not None:
+                    saved = SocialComment.model_validate(_payload_dict(previous["payload"]))
+                    if (saved.post_id != comment.post_id or saved.user_id != comment.user_id
+                            or saved.text != comment.text or saved.reply_to_comment_id != comment.reply_to_comment_id):
+                        raise HTTPException(409, "This comment retry has different content.")
+                    return
+                if connection.execute(
+                    "SELECT id FROM social_posts WHERE id = %s", (comment.post_id,),
+                ).fetchone() is None:
+                    raise HTTPException(404, "Post or parent comment not found.")
+                if comment.reply_to_comment_id is not None and connection.execute(
+                    "SELECT id FROM social_comments WHERE id = %s AND post_id = %s",
+                    (comment.reply_to_comment_id, comment.post_id),
+                ).fetchone() is None:
+                    raise HTTPException(404, "Post or parent comment not found.")
             connection.execute(
                 """
                 INSERT INTO social_comments (id, post_id, user_id, payload, created_at)
@@ -713,13 +735,17 @@ class PostgresSocialRepository:
                     _aware_datetime(comment.created_at),
                 ),
             )
+            for notification in notifications:
+                self._sync_engagement_notification(connection, notification, True)
 
     def delete_comment_tree(self, comment_id: str) -> None:
-        comment_ids = self._comment_tree_ids(comment_id)
-        if not comment_ids:
-            return
-        with self._connect() as connection:
+        with self._connect() as connection, connection.transaction():
+            comment_ids = self._comment_tree_ids(comment_id, connection=connection)
             for item_id in comment_ids:
+                connection.execute(
+                    "DELETE FROM social_notifications WHERE payload->>'comment_id' = %s",
+                    (item_id,),
+                )
                 connection.execute(
                     "DELETE FROM social_comment_likes WHERE comment_id = %s",
                     (item_id,),
@@ -729,8 +755,11 @@ class PostgresSocialRepository:
                     (item_id,),
                 )
 
-    def set_post_like(self, user_id: str, post_id: str, liked: bool) -> None:
-        with self._connect() as connection:
+    def set_post_like(
+        self, user_id: str, post_id: str, liked: bool,
+        *, notification: SocialNotification | None = None,
+    ) -> None:
+        with self._connect() as connection, connection.transaction():
             if liked:
                 connection.execute(
                     """
@@ -748,6 +777,7 @@ class PostgresSocialRepository:
                     """,
                     (user_id, post_id),
                 )
+            self._sync_engagement_notification(connection, notification, liked)
 
     def set_comment_like(self, user_id: str, comment_id: str, liked: bool) -> None:
         with self._connect() as connection:
@@ -938,11 +968,20 @@ class PostgresSocialRepository:
                 ),
             )
             return message
-    def set_follow(self, follower_user_id: str, followed_user_id: str, following: bool) -> None:
+    def set_follow(
+        self, follower_user_id: str, followed_user_id: str, following: bool,
+        *, notification: SocialNotification | None = None,
+    ) -> None:
         if follower_user_id == followed_user_id:
             return
-        with self._connect() as connection:
+        with self._connect() as connection, connection.transaction():
             if following:
+                # Following explicitly undoes this account's own block. Keep
+                # that change, the relationship and its notification atomic.
+                connection.execute(
+                    "DELETE FROM social_blocks WHERE user_id = %s AND blocked_user_id = %s",
+                    (follower_user_id, followed_user_id),
+                )
                 connection.execute(
                     """
                     INSERT INTO social_follows (follower_user_id, followed_user_id)
@@ -959,6 +998,7 @@ class PostgresSocialRepository:
                     """,
                     (follower_user_id, followed_user_id),
                 )
+            self._sync_engagement_notification(connection, notification, following)
 
     def remove_follower(self, user_id: str, follower_user_id: str) -> None:
         with self._connect() as connection:
@@ -1228,6 +1268,10 @@ class PostgresSocialRepository:
                 "DELETE FROM social_event_messages WHERE post_id = %s",
                 (post_id,),
             )
+            connection.execute(
+                "DELETE FROM social_notifications WHERE payload->>'post_id' = %s",
+                (post_id,),
+            )
             connection.execute("DELETE FROM social_posts WHERE id = %s", (post_id,))
 
     def _posts_by_user(self, user_id: str) -> list[SocialPost]:
@@ -1263,7 +1307,10 @@ class PostgresSocialRepository:
             for row in rows
         ]
 
-    def _comment_tree_ids(self, comment_id: str) -> list[str]:
+    def _comment_tree_ids(self, comment_id: str, *, connection=None) -> list[str]:
+        if connection is None:
+            with self._connect() as connection:
+                return self._comment_tree_ids(comment_id, connection=connection)
         ordered: list[str] = []
         pending = [comment_id]
         seen: set[str] = set()
@@ -1273,14 +1320,13 @@ class PostgresSocialRepository:
                 continue
             seen.add(current_id)
             ordered.append(current_id)
-            with self._connect() as connection:
-                rows = connection.execute(
-                    """
-                    SELECT id FROM social_comments
-                    WHERE payload->>'reply_to_comment_id' = %s
-                    """,
-                    (current_id,),
-                ).fetchall()
+            rows = connection.execute(
+                """
+                SELECT id FROM social_comments
+                WHERE payload->>'reply_to_comment_id' = %s
+                """,
+                (current_id,),
+            ).fetchall()
             pending.extend(row["id"] for row in rows if row["id"] not in seen)
         return list(reversed(ordered))
 

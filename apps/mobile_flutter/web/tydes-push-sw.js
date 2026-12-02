@@ -4,22 +4,25 @@ const PUSH_DB = 'tydes-push-v1';
 const PUSH_STORE = 'state';
 const idValid = (value) => typeof value === 'string' && /^[A-Za-z0-9_-]{1,160}$/.test(value);
 const generationValid = (value) => typeof value === 'string' && /^[A-Za-z0-9_-]{16,128}$/.test(value);
+const socialActivities = new Set(['like', 'repost', 'event', 'follow', 'comment', 'reply']);
 
 function pushData(value) {
   const data = value?.data;
-  if (!['surf_alert', 'push_test'].includes(data?.type) || !generationValid(data.generation) || !generationValid(data.installation_id)) return null;
+  if (!['surf_alert', 'push_test', 'social_activity'].includes(data?.type) || !generationValid(data.generation) || !generationValid(data.installation_id)) return null;
   if (!['user_id', 'event_id'].every((key) => idValid(data[key]))) return null;
   if (data.type === 'surf_alert' && !['alert_id', 'spot_id'].every((key) => idValid(data[key]))) return null;
+  if (data.type === 'social_activity' && !socialActivities.has(data.activity)) return null;
   return {type: data.type, generation: data.generation, installation_id: data.installation_id, event_id: data.event_id};
 }
 
 function notificationOptions(data) {
   const testing = data.type === 'push_test';
+  const social = data.type === 'social_activity';
   return {
-    body: testing ? 'This is a test notification. No surf conditions were evaluated.' : 'Conditions match one of your surf alerts. Open TYDES to review.',
+    body: testing ? 'This is a test notification. No surf conditions were evaluated.' : social ? 'You have new activity in TYDES. Open Notifications to review.' : 'Conditions match one of your surf alerts. Open TYDES to review.',
     icon: '/icons/tydes-app-192.png', badge: '/icons/tydes-app-192.png',
-    tag: `tydes-${testing ? 'test' : 'surf'}-${data.event_id}`, renotify: false,
-    data: {type: data.type, generation: data.generation},
+    tag: `tydes-${testing ? 'test' : social ? 'activity' : 'surf'}-${data.event_id}`, renotify: false,
+    data: {type: data.type, generation: data.generation, event_id: data.event_id},
   };
 }
 
@@ -80,16 +83,27 @@ if (typeof self !== 'undefined' && self.addEventListener) {
     if (!payload) return;
     const binding = await readPushBinding().catch(() => null);
     if (binding?.phase !== 'active' || binding.generation !== payload.generation) return;
-    await self.registration.showNotification(payload.type === 'push_test' ? 'TYDES notification test' : 'TYDES surf alert', notificationOptions(payload));
+    const title = payload.type === 'push_test' ? 'TYDES notification test' : payload.type === 'social_activity' ? 'TYDES activity' : 'TYDES surf alert';
+    await self.registration.showNotification(title, notificationOptions(payload));
   })()));
   self.addEventListener('notificationclick', (event) => {
     event.notification.close();
     event.waitUntil((async () => {
       const binding = await readPushBinding().catch(() => null);
       if (binding?.phase !== 'active' || binding.generation !== event.notification.data?.generation) return;
+      const type = event.notification.data?.type;
+      const eventId = event.notification.data?.event_id;
+      if (!['surf_alert', 'push_test', 'social_activity'].includes(type) || !idValid(eventId)) return;
       // Never open a URL from a payload. Authentication and the selected tab
       // are resolved normally by TYDES after this fixed same-origin route.
-      const target = new URL('/#/alerts', self.location.origin).href;
+      // A hash-only navigation can preserve an open Flutter dialog and an
+      // internally selected Profile tab. The opaque server event ID changes
+      // the document URL so this explicit tap cold-opens the intended inbox.
+      // It is not a user/post ID and carries no private notification content.
+      const targetUrl = new URL('/', self.location.origin);
+      targetUrl.searchParams.set('tydes_push_open', eventId);
+      targetUrl.hash = type === 'social_activity' ? '/notifications' : '/alerts';
+      const target = targetUrl.href;
       const windows = await self.clients.matchAll({type: 'window', includeUncontrolled: true});
       const existing = windows.find((client) => new URL(client.url).origin === self.location.origin);
       if (existing) {

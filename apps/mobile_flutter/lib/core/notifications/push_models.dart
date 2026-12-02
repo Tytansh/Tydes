@@ -1,5 +1,14 @@
 import 'dart:convert';
 
+const socialPushActivities = {
+  'like',
+  'repost',
+  'event',
+  'follow',
+  'comment',
+  'reply',
+};
+
 bool validPushIdentifier(Object? value, {int minimum = 1, int maximum = 160}) =>
     value is String &&
     value.length >= minimum &&

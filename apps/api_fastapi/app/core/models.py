@@ -397,6 +397,7 @@ class SocialNotification(BaseModel):
     type: Literal["follow", "like", "reply", "comment", "event", "repost"]
     message: str
     post_id: str | None = None
+    comment_id: str | None = None
     preview: str | None = None
     created_at: datetime
     read_at: datetime | None = None

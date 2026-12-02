@@ -67,6 +67,43 @@ def notification():
                                       "generation": "generation_test_only_12345"})
 
 
+@pytest.mark.parametrize("activity", sorted(push.SOCIAL_PUSH_ACTIVITIES))
+def test_social_payload_has_only_fixed_private_presentation_and_safe_identifiers(activity):
+    value = push.social_notification_payload(
+        {"id": "social_event_test_only", "recipient_user_id": "user_test_only", "activity": activity,
+         "message": "PRIVATE MESSAGE", "actor_name": "PRIVATE NAME", "preview": "PRIVATE POST",
+         "url": "https://unsafe.example/"},
+        {"installation_id": "installation_test_only_123", "generation": "generation_test_only_12345"},
+    )
+    assert value == {
+        "title": "TYDES activity", "body": "You have new activity in TYDES. Open Notifications to review.",
+        "tag": "social_event_test_only",
+        "data": {"type": "social_activity", "activity": activity, "user_id": "user_test_only",
+                 "event_id": "social_event_test_only", "installation_id": "installation_test_only_123",
+                 "generation": "generation_test_only_12345"},
+    }
+    assert "PRIVATE" not in json.dumps(value)
+    assert "unsafe.example" not in json.dumps(value)
+
+
+@pytest.mark.parametrize("activity", ["message", "surf_alert", "admin", "LIKE", "", None, 1, [], {}])
+def test_social_payload_rejects_unknown_activity(activity):
+    with pytest.raises(ValueError, match="Invalid social notification"):
+        push.social_notification_payload(
+            {"id": "social_test", "recipient_user_id": "user_test", "activity": activity},
+            {"installation_id": "installation_test_only_123", "generation": "generation_test_only_12345"},
+        )
+
+
+@pytest.mark.parametrize("field,value", [("id", "../bad"), ("recipient_user_id", "other user"),
+                                        ("id", None), ("recipient_user_id", 1)])
+def test_social_payload_rejects_unsafe_target_identifiers(field, value):
+    event = {"id": "social_test", "recipient_user_id": "user_test", "activity": "like", field: value}
+    with pytest.raises(ValueError, match="Invalid social notification"):
+        push.social_notification_payload(event,
+            {"installation_id": "installation_test_only_123", "generation": "generation_test_only_12345"})
+
+
 def public_dns(monkeypatch, address="8.8.8.8"):
     monkeypatch.setattr(push.socket, "getaddrinfo", lambda *a, **k: [
         (socket.AF_INET, socket.SOCK_STREAM, 6, "", (address, 443)),

@@ -120,7 +120,7 @@ Future<ProviderContainer> _show(
         Text('Existing feed'),
         SizedBox(),
         SizedBox(),
-        SizedBox(),
+        Text('Existing alerts'),
         SettingsPage(),
       ]),
       friendsProvider.overrideWith((_) async => []),
@@ -196,6 +196,24 @@ void _expectNoAccountLoading() {
 }
 
 void main() {
+  testWidgets(
+    'cold notification Alerts destination resets retained Profile selection',
+    (tester) async {
+      final backend = _Backend();
+      final container = await _show(
+        tester,
+        backend,
+        _Session(),
+        route: '/alerts',
+      );
+      // The fixture starts with Profile selected; a new /alerts document must
+      // apply the actual app route's initialTab rather than restore that tab.
+      expect(container.read(currentTabProvider), 3);
+      expect(find.text('Existing alerts'), findsOneWidget);
+      expect(find.byType(SettingsPage), findsNothing);
+      expect(tester.takeException(), isNull);
+    },
+  );
   testWidgets(
     'real router keeps Profile mounted during pull and tab switches',
     (tester) async {

@@ -55,6 +55,7 @@ class RemotePushCoordinator {
   bool _disposed = false;
   bool _knownOptIn = false;
   VoidCallback? onOpenAlerts;
+  VoidCallback? onOpenSocialNotifications;
 
   Future<String?> _readInitialPreference() {
     Future<String?> read() {
@@ -108,6 +109,7 @@ class RemotePushCoordinator {
               _ref,
               _store,
               () => onOpenAlerts?.call(),
+              () => onOpenSocialNotifications?.call(),
             );
         if (_disposed) {
           await runtime.dispose();
@@ -182,6 +184,7 @@ class RemotePushCoordinator {
   void detach() {
     _syncRevision++;
     onOpenAlerts = null;
+    onOpenSocialNotifications = null;
     if (_metadataReads.isNotEmpty) _initialPreference = null;
     for (final read in _metadataReads.entries) {
       read.key.cancel();

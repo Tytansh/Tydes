@@ -248,9 +248,17 @@ import UserNotifications
 
   private func pushOpenPayload(_ userInfo: [AnyHashable: Any]) -> [String: String]? {
     guard let data = userInfo["tydes"] as? [String: Any],
-          data["type"] as? String == "surf_alert" else { return nil }
-    var payload = ["type": "surf_alert"]
-    for key in ["user_id", "alert_id", "spot_id", "event_id", "installation_id", "generation"] {
+          let type = data["type"] as? String,
+          ["surf_alert", "social_activity"].contains(type) else { return nil }
+    var payload = ["type": type]
+    if type == "social_activity" {
+      guard let activity = data["activity"] as? String,
+            ["like", "repost", "event", "follow", "comment", "reply"].contains(activity) else { return nil }
+      payload["activity"] = activity
+    }
+    var keys = ["user_id", "event_id", "installation_id", "generation"]
+    if type == "surf_alert" { keys += ["alert_id", "spot_id"] }
+    for key in keys {
       guard let value = data[key] as? String, validIdentifier(value) else { return nil }
       if (key == "installation_id" || key == "generation") && (value.count < 16 || value.count > 128) { return nil }
       payload[key] = value

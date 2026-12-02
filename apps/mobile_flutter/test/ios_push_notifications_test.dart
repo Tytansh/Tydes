@@ -237,6 +237,81 @@ void main() {
   );
 
   test(
+    'social opens accept only the fixed activity enum and bounded binding',
+    () async {
+      final events = <Map<String, String>>[];
+      final subscription = push.openedNotifications.listen(events.add);
+      for (final activity in [
+        'like',
+        'repost',
+        'event',
+        'follow',
+        'comment',
+        'reply',
+      ]) {
+        await nativeEvent('notificationOpened', {
+          ...opened,
+          'type': 'social_activity',
+          'activity': activity,
+          'url': 'https://attacker.invalid',
+          'message': 'PRIVATE MESSAGE',
+        });
+      }
+      for (final activity in [null, 'message', '../settings', 'LIKE']) {
+        await nativeEvent('notificationOpened', {
+          ...opened,
+          'type': 'social_activity',
+          'activity': activity,
+        });
+      }
+      await nativeEvent('notificationOpened', {
+        ...opened,
+        'type': 'social_activity',
+        'activity': 'like',
+        'generation': 'short',
+      });
+      await Future<void>.delayed(Duration.zero);
+      expect(events.map((item) => item['activity']), [
+        'like',
+        'repost',
+        'event',
+        'follow',
+        'comment',
+        'reply',
+      ]);
+      expect(
+        events.every(
+          (item) =>
+              !item.containsKey('url') &&
+              !item.containsKey('message') &&
+              !item.containsKey('post_id') &&
+              !item.containsKey('alert_id'),
+        ),
+        isTrue,
+      );
+      await subscription.cancel();
+    },
+  );
+
+  test(
+    'social cold-start payload remains typed and contains no presentation text',
+    () async {
+      handler = (call) async => call.method == 'takeInitialNotification'
+          ? {
+              ...opened,
+              'type': 'social_activity',
+              'activity': 'event',
+              'actor_name': 'PRIVATE NAME',
+            }
+          : null;
+      final payload = await push.takeInitialNotification();
+      expect(payload?['type'], 'social_activity');
+      expect(payload?['activity'], 'event');
+      expect(payload?.containsKey('actor_name'), isFalse);
+    },
+  );
+
+  test(
     'disposed bridge drops in-flight registration and closes its streams',
     () async {
       final pending = Completer<Object?>();
