@@ -2,7 +2,7 @@
 'use strict';
 const PUSH_DB = 'tydes-push-v1';
 const PUSH_STORE = 'state';
-const PUSH_VERSION = 'tydes-push-open-v2';
+const PUSH_VERSION = 'tydes-push-open-v3';
 const idValid = (value) => typeof value === 'string' && /^[A-Za-z0-9_-]{1,160}$/.test(value);
 const generationValid = (value) => typeof value === 'string' && /^[A-Za-z0-9_-]{16,128}$/.test(value);
 const socialActivities = new Set(['like', 'repost', 'event', 'follow', 'comment', 'reply']);

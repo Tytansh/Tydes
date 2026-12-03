@@ -62,6 +62,11 @@ class _PreviewPlatform implements PushPlatform {
   @override
   Future<void> bind(String generation) async {}
   @override
+  Future<Map<String, dynamic>?> restore(
+    String? publicKey,
+    String generation,
+  ) async => null;
+  @override
   Future<void> disable() async {}
   @override
   Stream<Map<String, String>> get opened => const Stream.empty();

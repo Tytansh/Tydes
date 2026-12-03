@@ -102,13 +102,26 @@ class _Platform implements PushPlatform {
   bool failDisable = false;
   Future<void>? pendingDisable;
   bool failAcknowledge = false;
+  bool failRestore = false;
+  bool missingRestore = false;
+  final restores = <String>[];
   final acknowledgements = <Map<String, String>>[];
   String? bound;
   Future<Map<String, dynamic>?>? pendingEnable;
   Future<Map<String, String>?> Function()? initial;
   Map<String, String>? coldStart;
   @override
-  Future<PushPlatformStatus> status() async => statusValue;
+  Future<PushPlatformStatus> status() async => PushPlatformStatus(
+    supported: statusValue.supported,
+    permission: statusValue.permission,
+    configured: statusValue.configured,
+    installed: statusValue.installed,
+    enabled: name == 'web' && bound != null ? true : statusValue.enabled,
+    generation: name == 'web' && bound != null ? bound : statusValue.generation,
+    bridgeVersion: statusValue.bridgeVersion,
+    workerVersion: statusValue.workerVersion,
+    workerReady: statusValue.workerReady,
+  );
   @override
   Future<Map<String, dynamic>?> enable(
     String? key,
@@ -127,6 +140,26 @@ class _Platform implements PushPlatform {
   Future<void> bind(String generation) async {
     binds++;
     bound = generation;
+  }
+
+  @override
+  Future<Map<String, dynamic>?> restore(String? key, String generation) async {
+    restores.add(generation);
+    if (failRestore) throw StateError('restore unavailable');
+    if (missingRestore || bound != generation) return null;
+    return {
+      'endpoint': 'https://push.example.invalid/token',
+      'keys': {'p256dh': 'public', 'auth': 'private'},
+    };
+  }
+
+  bool clickDisplayedNotification(Map<String, String> payload) {
+    // Unlike an arbitrary stream injection, a real worker cannot commit a
+    // click after its active generation/binding has been destroyed.
+    if (bound != payload['generation']) return false;
+    coldStart = Map.of(payload);
+    events.add(Map.of(payload));
+    return true;
   }
 
   @override
@@ -254,6 +287,17 @@ const _priorRecord = PushOptInRecord(
   installationId: 'installation_0001',
   generation: 'generation_000001',
 );
+
+void _activePriorOptIn(_Fixture f) {
+  f.store.value = _priorRecord.encode();
+  f.platform.bound = _priorRecord.generation;
+  f.platform.statusValue = const PushPlatformStatus(
+    supported: true,
+    permission: 'granted',
+    enabled: true,
+    generation: 'generation_000001',
+  );
+}
 
 class _Runtime implements RemotePushRuntime {
   int syncs = 0;
@@ -579,8 +623,8 @@ void main() {
       expect(f.platform.acknowledgements, isEmpty);
       expect(
         f.platform.coldStart,
-        isNull,
-      ); // Local disable cleared the JS copy.
+        isNotNull,
+      ); // Auth loading must preserve the worker's pending copy.
       f.profile = owner;
       await f.controller.syncAccount(owner, f.revision);
       expect(f.opens, 1);
@@ -617,6 +661,127 @@ void main() {
         f.platform.acknowledgements.single['generation'],
         _priorRecord.generation,
       );
+      expect(f.platform.enables, [false]);
+      expect(f.record.generation, isNot(_priorRecord.generation));
+    },
+  );
+
+  test(
+    'active same-owner restoration confirms the exact subscription without rotating generation',
+    () async {
+      final f = _Fixture();
+      addTearDown(f.dispose);
+      _activePriorOptIn(f);
+      await f.controller.syncAccount(f.profile, f.revision);
+      expect(f.controller.registered, isTrue);
+      expect(f.platform.disables, 0);
+      expect(f.platform.enables, isEmpty);
+      expect(f.platform.binds, 0);
+      expect(f.platform.restores, [_priorRecord.generation]);
+      expect(f.record.generation, _priorRecord.generation);
+      expect(
+        f.repository.registrations.single['generation'],
+        _priorRecord.generation,
+      );
+      expect(
+        f.repository.registrations.single['installation_id'],
+        _priorRecord.installationId,
+      );
+    },
+  );
+
+  test(
+    'late worker click remains valid after initial null read and same-owner restore',
+    () async {
+      final f = _Fixture();
+      addTearDown(f.dispose);
+      _activePriorOptIn(f);
+      final owner = f.profile;
+      f.profile = null;
+      await f.controller.syncAccount(null, f.revision);
+      expect(f.platform.bound, _priorRecord.generation);
+      expect(f.platform.disables, 0);
+      expect(f.repository.configurations, 0);
+      f.profile = owner;
+      await f.controller.syncAccount(owner, f.revision);
+      // This method refuses to emit anything if disable/rotation destroyed G.
+      expect(
+        f.platform.clickDisplayedNotification(_testOpen(_priorRecord)),
+        isTrue,
+      );
+      await Future<void>.delayed(Duration.zero);
+      expect(f.opens, 1);
+      expect(
+        f.platform.acknowledgements.single['generation'],
+        _priorRecord.generation,
+      );
+      expect(f.platform.enables, isEmpty);
+      expect(f.platform.disables, 0);
+    },
+  );
+
+  test(
+    'late click while auth is unresolved stays owned until verification completes',
+    () async {
+      final f = _Fixture();
+      addTearDown(f.dispose);
+      _activePriorOptIn(f);
+      final owner = f.profile;
+      f.profile = null;
+      await f.controller.syncAccount(null, f.revision);
+      expect(
+        f.platform.clickDisplayedNotification(_testOpen(_priorRecord)),
+        isTrue,
+      );
+      await Future<void>.delayed(Duration.zero);
+      expect(f.opens, 0);
+      expect(f.platform.acknowledgements, isEmpty);
+      f.profile = owner;
+      await f.controller.syncAccount(owner, f.revision);
+      expect(f.opens, 1);
+      expect(f.record.generation, _priorRecord.generation);
+      expect(f.platform.disables, 0);
+      expect(f.platform.enables, isEmpty);
+    },
+  );
+
+  for (final failure in ['bridge', 'server', 'preference']) {
+    test(
+      'transient $failure restore failure preserves binding for a late tap',
+      () async {
+        final f = _Fixture();
+        addTearDown(f.dispose);
+        _activePriorOptIn(f);
+        f.platform.failRestore = failure == 'bridge';
+        f.repository.rejectRegistration = failure == 'server';
+        f.store.failSave = failure == 'preference';
+        await f.controller.syncAccount(f.profile, f.revision);
+        expect(f.controller.registered, isFalse);
+        expect(f.platform.bound, _priorRecord.generation);
+        expect(f.record.generation, _priorRecord.generation);
+        expect(f.platform.disables, 0);
+        expect(f.platform.enables, isEmpty);
+        expect(f.repository.deletions, isEmpty);
+        expect(
+          f.platform.clickDisplayedNotification(_testOpen(_priorRecord)),
+          isTrue,
+        );
+        await Future<void>.delayed(Duration.zero);
+        expect(f.opens, 1);
+      },
+    );
+  }
+
+  test(
+    'proven missing subscription repairs saved opt-in without prompting',
+    () async {
+      final f = _Fixture();
+      addTearDown(f.dispose);
+      _activePriorOptIn(f);
+      f.platform.missingRestore = true;
+      await f.controller.syncAccount(f.profile, f.revision);
+      expect(f.controller.registered, isTrue);
+      expect(f.platform.restores, [_priorRecord.generation]);
       expect(f.platform.enables, [false]);
       expect(f.record.generation, isNot(_priorRecord.generation));
     },

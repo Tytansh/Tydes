@@ -13,7 +13,7 @@ const workerSource = fs.readFileSync(path.join(web, 'tydes-push-sw.js'), 'utf8')
 const PUBLIC_KEY = createECDH('prime256v1').generateKeys().toString('base64url');
 const GENERATION = 'generation_current_123456789';
 const OLD_GENERATION = 'generation_previous_12345678';
-const PUSH_VERSION = 'tydes-push-open-v2';
+const PUSH_VERSION = 'tydes-push-open-v3';
 
 class LocalMessageChannel {
   constructor() {
@@ -139,6 +139,7 @@ function world() {
       async getSubscription() {
         value.calls.push('getSubscription');
         if (value.getGate) await value.getGate.promise;
+        if (value.getError) throw value.getError;
         return value.current;
       },
       async subscribe(options) {
@@ -150,6 +151,7 @@ function world() {
         const number = value.subscriptions.length + 1;
         const subscription = {
           endpoint: `https://web.push.apple.com/test-only-${number}`,
+          options: {applicationServerKey: new Uint8Array(options.applicationServerKey)},
           unsubscribed: false,
           async unsubscribe() {
             value.calls.push(`unsubscribe:${number}`);
@@ -1028,4 +1030,113 @@ test('pending read storage failures never acknowledge or disclose an intent', as
     assert.deepEqual(value.data.get('binding').pending_open, saved);
     assert.deepEqual(value.logs, []);
   }
+});
+
+test('same-account cold restore preserves binding so a later real click is still accepted', async () => {
+  const value = world();
+  const original = bridge(value);
+  await original.api.enable(PUBLIC_KEY, GENERATION);
+  await original.api.bind(GENERATION);
+  const push = worker(value);
+  await push.push(testPayload());
+  const banner = value.shown[0];
+  const before = structuredClone(value.data.get('binding'));
+  const subscription = value.current;
+  const cold = bridge(value);
+  assert.equal(await cold.api.takePendingOpen(), 'null', 'iOS can resume before notificationclick commits');
+  const resumed = JSON.parse(await cold.api.restore(PUBLIC_KEY, GENERATION));
+  assert.equal(resumed.generation, GENERATION);
+  assert.equal(resumed.endpoint, subscription.endpoint);
+  assert.equal(value.current, subscription);
+  assert.deepEqual(value.data.get('binding'), before);
+  assert.equal(value.closed, 0);
+  assert.equal(value.calls.some((call) => call.startsWith('unsubscribe:')), false);
+  assert.equal(value.calls.filter((call) => call === 'subscribe').length, 1);
+  await push.click(banner.options.data, {raw: true});
+  const pending = JSON.parse(await cold.api.takePendingOpen());
+  assert.equal(pending.event_id, 'test_123');
+  assert.equal(pending.generation, GENERATION);
+  assert.equal(value.opened.length, 1);
+});
+
+test('restore never resets a pending click or changes the phase/generation', async () => {
+  const value = world();
+  const app = bridge(value);
+  await app.api.enable(PUBLIC_KEY, GENERATION);
+  await app.api.bind(GENERATION);
+  await worker(value).click(testPayload().data);
+  const before = structuredClone(value.data.get('binding'));
+  const calls = value.calls.length;
+  for (let index = 0; index < 2; index++) {
+    assert.notEqual(await app.api.restore(PUBLIC_KEY, GENERATION), 'null');
+    assert.deepEqual(value.data.get('binding'), before);
+  }
+  assert.equal(value.calls.slice(calls).includes('subscribe'), false);
+  assert.equal(value.calls.slice(calls).includes('permission'), false);
+  assert.equal(value.calls.slice(calls).some((call) => call.startsWith('unsubscribe:')), false);
+});
+
+test('restore rejects wrong generations and changed public keys without mutating existing state', async () => {
+  const value = world();
+  const app = bridge(value);
+  await app.api.enable(PUBLIC_KEY, GENERATION);
+  await app.api.bind(GENERATION);
+  const before = structuredClone(value.data.get('binding'));
+  const subscription = value.current;
+  const anotherKey = createECDH('prime256v1').generateKeys().toString('base64url');
+  assert.equal(await app.api.restore(PUBLIC_KEY, OLD_GENERATION), 'null');
+  assert.equal(await app.api.restore(anotherKey, GENERATION), 'null');
+  assert.deepEqual(value.data.get('binding'), before);
+  assert.equal(value.current, subscription);
+  value.current.options.applicationServerKey = null;
+  assert.equal(await app.api.restore(PUBLIC_KEY, GENERATION), 'null', 'unverifiable application keys cannot be restored');
+  assert.deepEqual(value.data.get('binding'), before);
+});
+
+test('restore never prompts permission or replaces absent, pending or disabled bindings', async () => {
+  const app = bridge(undefined, {permission: 'default'});
+  assert.equal(await app.api.restore(PUBLIC_KEY, GENERATION), 'null');
+  assert.equal(app.value.calls.includes('permission'), false);
+  for (const binding of [null, {generation: GENERATION, phase: 'pending'}]) {
+    const value = world();
+    if (binding) value.data.set('binding', binding);
+    const before = structuredClone(value.data.get('binding'));
+    assert.equal(await bridge(value).api.restore(PUBLIC_KEY, GENERATION), 'null');
+    assert.deepEqual(value.data.get('binding'), before);
+    assert.equal(value.calls.includes('subscribe'), false);
+  }
+});
+
+test('transient restore failures leave the live subscription and pending click intact', async () => {
+  const value = world();
+  const app = bridge(value);
+  await app.api.enable(PUBLIC_KEY, GENERATION);
+  await app.api.bind(GENERATION);
+  await worker(value).click(testPayload().data);
+  const before = structuredClone(value.data.get('binding'));
+  const subscription = value.current;
+  value.getError = new Error('SECRET ENDPOINT');
+  await assert.rejects(app.api.restore(PUBLIC_KEY, GENERATION), (error) => error.message === 'push_setup_failed');
+  assert.equal(value.current, subscription);
+  assert.deepEqual(value.data.get('binding'), before);
+  assert.deepEqual(value.logs, []);
+});
+
+test('logout during a delayed restore cannot restore the previous account binding', async () => {
+  const value = world();
+  const app = bridge(value);
+  await app.api.enable(PUBLIC_KEY, GENERATION);
+  await app.api.bind(GENERATION);
+  const gate = value.getGate = deferred();
+  const before = value.calls.filter((call) => call === 'getSubscription').length;
+  const restoring = app.api.restore(PUBLIC_KEY, GENERATION);
+  const rejected = assert.rejects(restoring, /push_account_changed/);
+  await until(() => value.calls.filter((call) => call === 'getSubscription').length > before);
+  const logout = app.api.disable();
+  gate.resolve();
+  await rejected;
+  await logout;
+  assert.equal(value.data.has('binding'), false);
+  assert.equal(value.current, null);
+  assert.equal(await app.api.restore(PUBLIC_KEY, GENERATION), 'null');
 });

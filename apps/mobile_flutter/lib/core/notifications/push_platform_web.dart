@@ -19,6 +19,7 @@ extension type _PushBridge._(JSObject _) implements JSObject {
   external JSPromise<JSAny?> bind(JSString generation);
   external JSPromise<JSAny?> disable();
   external JSPromise<JSString> takePendingOpen();
+  external JSPromise<JSString> restore(JSString publicKey, JSString generation);
   external JSPromise<JSAny?> acknowledgeOpen(
     JSString eventId,
     JSString generation,
@@ -146,6 +147,25 @@ class _WebPushPlatform implements PushPlatform {
     final bridge = _bridge;
     if (bridge == null) throw StateError('Push notifications are unavailable.');
     await bridge.bind(generation.toJS).toDart;
+  }
+
+  @override
+  Future<Map<String, dynamic>?> restore(
+    String? publicKey,
+    String generation,
+  ) async {
+    if (_disposed || publicKey == null) return null;
+    final bridge = await _ensureBridge();
+    final raw =
+        (await bridge.restore(publicKey.toJS, generation.toJS).toDart).toDart;
+    if (_disposed) return null;
+    if (raw.length > 4096) throw StateError('Push restore was not confirmed');
+    final value = jsonDecode(raw);
+    if (value == null) return null;
+    if (value is! Map || value['generation'] != generation) {
+      throw StateError('Push restore was not confirmed');
+    }
+    return Map<String, dynamic>.from(value)..remove('generation');
   }
 
   @override

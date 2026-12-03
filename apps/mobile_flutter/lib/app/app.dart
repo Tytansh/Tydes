@@ -62,7 +62,9 @@ class _SurfTravelAppState extends ConsumerState<SurfTravelApp>
         if (widget.enableRemotePush) {
           _pushCoordinator = ref.read(remotePushCoordinatorProvider);
         }
-        _router!.routeInformationProvider.addListener(_syncMonitors);
+        // Redirect completion must resync owners after /account-check; the
+        // requested-URL provider can notify before that redirect has finished.
+        _router!.routerDelegate.addListener(_syncMonitors);
         _accountSubscription = ref.listenManual(
           meProvider,
           (_, _) => _syncMonitors(),
@@ -107,7 +109,7 @@ class _SurfTravelAppState extends ConsumerState<SurfTravelApp>
       _accountSubscription?.close();
       _verificationSubscription?.close();
       _sessionRevisionSubscription?.close();
-      _router?.routeInformationProvider.removeListener(_syncMonitors);
+      _router?.routerDelegate.removeListener(_syncMonitors);
       _monitor?.dispose();
     }
     if (widget.enableRemotePush) {
@@ -131,7 +133,10 @@ class _SurfTravelAppState extends ConsumerState<SurfTravelApp>
   }
 
   void _syncMonitors({bool refreshInbox = false}) {
-    if (_router == null) return;
+    if (_router?.routerDelegate.currentConfiguration.uri.path.isNotEmpty !=
+        true) {
+      return;
+    }
     final revision = ++_monitorSyncRevision;
     final me = ref.read(meProvider);
     final retained = me.valueOrNull;
@@ -170,7 +175,7 @@ class _SurfTravelAppState extends ConsumerState<SurfTravelApp>
   }
 
   void _syncRemotePush({bool retainRefreshingProfile = false}) {
-    final path = _router!.routeInformationProvider.value.uri.path;
+    final path = _router!.routerDelegate.currentConfiguration.uri.path;
     final me = ref.read(meProvider);
     final profile = me.hasError || (me.isLoading && !retainRefreshingProfile)
         ? null
@@ -196,7 +201,7 @@ class _SurfTravelAppState extends ConsumerState<SurfTravelApp>
     bool refreshCounts = false,
   }) {
     if (!mounted) return;
-    final path = _router!.routeInformationProvider.value.uri.path;
+    final path = _router!.routerDelegate.currentConfiguration.uri.path;
     final me = ref.read(meProvider);
     final profile = me.hasError || (me.isLoading && !retainRefreshingProfile)
         ? null
@@ -269,7 +274,7 @@ class _SurfTravelAppState extends ConsumerState<SurfTravelApp>
 
   void _syncAlertMonitor({bool retainRefreshingProfile = false}) {
     if (!mounted) return;
-    final path = _router!.routeInformationProvider.value.uri.path;
+    final path = _router!.routerDelegate.currentConfiguration.uri.path;
     final me = ref.read(meProvider);
     final profile = me.hasError || (me.isLoading && !retainRefreshingProfile)
         ? null

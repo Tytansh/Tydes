@@ -1,6 +1,6 @@
 import 'dart:convert';
 
-const webPushOpenVersion = 'tydes-push-open-v2';
+const webPushOpenVersion = 'tydes-push-open-v3';
 
 const socialPushActivities = {
   'like',
@@ -160,6 +160,7 @@ abstract interface class PushPlatform {
     bool mayPrompt = true,
   });
   Future<void> bind(String generation);
+  Future<Map<String, dynamic>?> restore(String? publicKey, String generation);
   Future<void> disable();
   Stream<Map<String, String>> get opened;
   Stream<Map<String, dynamic>> get tokenChanges;

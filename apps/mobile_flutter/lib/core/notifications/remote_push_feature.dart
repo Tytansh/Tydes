@@ -86,6 +86,7 @@ class RemotePushController extends ChangeNotifier implements RemotePushRuntime {
   PushPlatformStatus? platformStatus;
   PushOptInRecord? _record;
   final Set<String> _openedEventIds = {};
+  final Set<String> _cancelledOpenEventIds = {};
   final Set<Route<dynamic>> _settingsDialogRoutes = {};
   _PendingPushOpen? _pendingOpen;
   bool _checkingOpen = false;
@@ -189,7 +190,16 @@ class RemotePushController extends ChangeNotifier implements RemotePushRuntime {
   @override
   Future<void> syncAccount(UserProfile? profile, int sessionRevision) async {
     final owner = profile?.emailVerified == true ? profile : null;
-    if (_pendingOpen?.sessionRevision != sessionRevision) _pendingOpen = null;
+    final pending = _pendingOpen;
+    if (pending != null && pending.sessionRevision != sessionRevision) {
+      _cancelledOpenEventIds.add(
+        '${pending.record.generation}:${pending.payload['event_id']}',
+      );
+      if (_cancelledOpenEventIds.length > 100) {
+        _cancelledOpenEventIds.remove(_cancelledOpenEventIds.first);
+      }
+      _pendingOpen = null;
+    }
     if (_owner?.id == owner?.id && _ownerSession == sessionRevision) {
       await checkPendingOpen();
       return;
@@ -224,10 +234,12 @@ class RemotePushController extends ChangeNotifier implements RemotePushRuntime {
           intentRevision == _intentRevision) {
         _rememberOpen(initial, record, sessionRevision);
       }
-      await _platform.disable();
-      if (!_sameOperation(operation)) return;
-      if (raw != null &&
-          (record == null || (owner != null && record.accountId != owner.id))) {
+      // Auth loading is not a logout. Keep the active binding so a worker
+      // click that commits after this first pending read can still arrive.
+      if (owner == null) return;
+      if (raw != null && (record == null || record.accountId != owner.id)) {
+        await _platform.disable();
+        if (!_sameOperation(operation)) return;
         await _writePreference(() async {
           if (_sameOperation(operation)) await _store.clear();
         });
@@ -246,11 +258,7 @@ class RemotePushController extends ChangeNotifier implements RemotePushRuntime {
       }
       await _prepare(operation);
       if (operation != _operation || !_current) return;
-      // Restoring an explicit opt-in never opens an OS permission prompt.
-      if (platformStatus?.permission == 'granted' && _configured) {
-        busy = false;
-        await _enroll(mayPrompt: false);
-      }
+      await _restoreOptIn(operation);
     } catch (_) {
       if (operation == _operation) {
         message =
@@ -275,6 +283,64 @@ class RemotePushController extends ChangeNotifier implements RemotePushRuntime {
         (_platform.name == 'web'
             ? config.webConfigured && config.publicKey != null
             : config.apnsConfigured);
+  }
+
+  Future<void> _restoreOptIn(int operation) async {
+    final record = _record;
+    if (!_sameOperation(operation) ||
+        !_current ||
+        _openSuppressed ||
+        record == null ||
+        !_configured ||
+        platformStatus?.permission != 'granted') {
+      return;
+    }
+    if (_platform.name == 'web' &&
+        platformStatus?.enabled == true &&
+        platformStatus?.generation == record.generation) {
+      // Read the real current PushManager subscription, not cached routing
+      // credentials. Reconfirm it with the current authenticated server session
+      // without unsubscribing, changing generation, or clearing a pending tap.
+      final details = await _platform.restore(
+        configuration!.publicKey,
+        record.generation,
+      );
+      if (!_sameOperation(operation) || !_current) return;
+      if (details != null) {
+        final id = await _repository.registerPushSubscription({
+          'platform': 'web',
+          'installation_id': record.installationId,
+          'generation': record.generation,
+          'subscription': details,
+        });
+        if (!_sameOperation(operation) || !_current) return;
+        if (!validPushIdentifier(id)) {
+          throw StateError('Push setup was not confirmed');
+        }
+        final restored = PushOptInRecord(
+          accountId: record.accountId,
+          registrationId: id,
+          installationId: record.installationId,
+          generation: record.generation,
+        );
+        await _writePreference(() async {
+          if (_sameOperation(operation) && _current) {
+            await _store.save(restored.encode());
+          }
+        });
+        if (!_sameOperation(operation) || !_current) return;
+        _record = restored;
+        _setRegistered(true);
+        message =
+            'Closed-app surf alerts are enabled for this account on this device.';
+        await checkPendingOpen();
+        return;
+      }
+    }
+    // A genuinely absent/mismatched binding may be repaired from a saved
+    // explicit opt-in. This path never asks for permission automatically.
+    busy = false;
+    await _enroll(mayPrompt: false);
   }
 
   Future<void> _prepare(int operation) async {
@@ -574,6 +640,11 @@ class RemotePushController extends ChangeNotifier implements RemotePushRuntime {
     int sessionRevision,
   ) {
     if (!_matchesRecord(payload, record)) return;
+    if (_cancelledOpenEventIds.contains(
+      '${record.generation}:${payload['event_id']}',
+    )) {
+      return;
+    }
     final now = _now();
     var expires = now.add(const Duration(minutes: 2));
     if (_platform.name == 'web') {
@@ -639,11 +710,7 @@ class RemotePushController extends ChangeNotifier implements RemotePushRuntime {
       if (_restoreAfterPending && _pendingOpen == null && _current && !busy) {
         _restoreAfterPending = false;
         await prepare();
-        if (_current &&
-            _configured &&
-            platformStatus?.permission == 'granted') {
-          await _enroll(mayPrompt: false);
-        }
+        await _restoreOptIn(_operation);
       }
     } catch (_) {
       // Retain the bounded owned intent for another resume; never invent a tap.

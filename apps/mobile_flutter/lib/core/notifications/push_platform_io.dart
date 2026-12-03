@@ -43,6 +43,11 @@ class _IosPushPlatform implements PushPlatform {
   @override
   Future<void> bind(String generation) async {}
   @override
+  Future<Map<String, dynamic>?> restore(
+    String? publicKey,
+    String generation,
+  ) async => null;
+  @override
   Future<void> disable() => _ios.unregister();
   @override
   Stream<Map<String, String>> get opened => _ios.openedNotifications;

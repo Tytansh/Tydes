@@ -6,7 +6,7 @@
   const STORE = 'state';
   const SCRIPT = '/tydes-push-sw.js';
   const LOCK = 'tydes-push-enrollment-v1';
-  const VERSION = 'tydes-push-open-v2';
+  const VERSION = 'tydes-push-open-v3';
   const OPEN_TTL = 120000;
   const validId = (v) => typeof v === 'string' && /^[A-Za-z0-9_-]{1,160}$/.test(v);
   const validGeneration = (v) => typeof v === 'string' && /^[A-Za-z0-9_-]{16,128}$/.test(v);
@@ -302,6 +302,44 @@
     return bytes;
   }
 
+  function matchesApplicationKey(subscription, expected) {
+    const value = subscription?.options?.applicationServerKey;
+    if (value == null || typeof value !== 'object' || value.byteLength !== expected.byteLength) return false;
+    try {
+      const actual = ArrayBuffer.isView(value)
+        ? new Uint8Array(value.buffer, value.byteOffset, value.byteLength) : new Uint8Array(value);
+      return actual.length === expected.length && actual.every((byte, index) => byte === expected[index]);
+    } catch (_) { return false; }
+  }
+
+  async function restore(publicKey, generation) {
+    if (!support().supported || root.Notification.permission !== 'granted') return 'null';
+    if (!validGeneration(generation)) throw failure('push_binding_invalid');
+    const expectedKey = keyBytes(publicKey);
+    const operation = epoch;
+    return exclusive(async () => {
+      const guard = () => assertCurrent(operation);
+      guard();
+      const registration = await prepare();
+      guard();
+      const binding = await state();
+      guard();
+      if (binding?.phase !== 'active' || binding.generation !== generation || root.Notification.permission !== 'granted') return 'null';
+      const subscription = await registration.pushManager.getSubscription();
+      guard();
+      if (!subscription || !matchesApplicationKey(subscription, expectedKey)) return 'null';
+      const value = subscription.toJSON();
+      if (!value.endpoint || !value.keys?.p256dh || !value.keys?.auth) throw failure('push_subscription_unavailable');
+      const current = await state();
+      guard();
+      if (current?.phase !== 'active' || current.generation !== generation || current.attempt !== binding.attempt ||
+          registration.active !== verifiedWorker || root.Notification.permission !== 'granted') return 'null';
+      // Dart reconfirms these existing routing details with an authenticated
+      // server PUT. No new bind is needed: this exact binding stays active.
+      return JSON.stringify({endpoint: value.endpoint, keys: value.keys, generation});
+    }).catch(publicFailure);
+  }
+
   // Deliberately NOT async: requestPermission runs synchronously in the user's
   // click, before any IndexedDB, worker or network await can lose activation.
   function enable(publicKey, generation, mayPrompt = true) {
@@ -430,5 +468,5 @@
       disable().catch(() => {});
     }
   });
-  root.TydesPush = Object.freeze({status, enable, bind, disable, takePendingOpen, acknowledgeOpen});
+  root.TydesPush = Object.freeze({status, enable, restore, bind, disable, takePendingOpen, acknowledgeOpen});
 })(window);
