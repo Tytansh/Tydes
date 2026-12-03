@@ -76,20 +76,12 @@ class _SurfTravelAppState extends ConsumerState<SurfTravelApp>
         );
         if (widget.enableRemotePush) {
           _pushCoordinator!.onOpenAlerts = () {
-            final router = _router;
-            if (!mounted || router == null) {
-              throw StateError('Push destination unavailable');
-            }
+            final router = _pushRouter;
             ref.read(currentTabProvider.notifier).state = 3;
             router.go('/');
           };
-          _pushCoordinator!.onOpenSocialNotifications = () {
-            final router = _router;
-            if (!mounted || router == null) {
-              throw StateError('Push destination unavailable');
-            }
-            router.go('/notifications');
-          };
+          _pushCoordinator!.onOpenSocialNotifications = () =>
+              _pushRouter.go('/notifications');
           _sessionRevisionSubscription = ref.listenManual(
             accountSessionRevisionProvider,
             (_, _) => _syncMonitors(),
@@ -97,6 +89,14 @@ class _SurfTravelAppState extends ConsumerState<SurfTravelApp>
         }
       }
     });
+  }
+
+  GoRouter get _pushRouter {
+    final router = _router;
+    if (!mounted || router == null) {
+      throw StateError('Push destination unavailable');
+    }
+    return router;
   }
 
   @override
@@ -174,17 +174,21 @@ class _SurfTravelAppState extends ConsumerState<SurfTravelApp>
     }
   }
 
-  void _syncRemotePush({bool retainRefreshingProfile = false}) {
+  bool get _outsideAccount {
     final path = _router!.routerDelegate.currentConfiguration.uri.path;
+    return path == '/login' ||
+        path == '/verify-email' ||
+        path == '/account-check' ||
+        path.startsWith('/explore');
+  }
+
+  void _syncRemotePush({bool retainRefreshingProfile = false}) {
     final me = ref.read(meProvider);
     final profile = me.hasError || (me.isLoading && !retainRefreshingProfile)
         ? null
         : me.valueOrNull;
     final owner =
-        path == '/login' ||
-            path == '/verify-email' ||
-            path == '/account-check' ||
-            path.startsWith('/explore') ||
+        _outsideAccount ||
             profile?.emailVerified != true ||
             ref.read(emailVerificationRequiredTokenProvider) != null
         ? null
@@ -201,16 +205,12 @@ class _SurfTravelAppState extends ConsumerState<SurfTravelApp>
     bool refreshCounts = false,
   }) {
     if (!mounted) return;
-    final path = _router!.routerDelegate.currentConfiguration.uri.path;
     final me = ref.read(meProvider);
     final profile = me.hasError || (me.isLoading && !retainRefreshingProfile)
         ? null
         : me.valueOrNull;
     final account =
-        path == '/login' ||
-            path == '/verify-email' ||
-            path == '/account-check' ||
-            path.startsWith('/explore') ||
+        _outsideAccount ||
             profile == null ||
             !profile.emailVerified ||
             ref.read(emailVerificationRequiredTokenProvider) != null ||
@@ -274,16 +274,12 @@ class _SurfTravelAppState extends ConsumerState<SurfTravelApp>
 
   void _syncAlertMonitor({bool retainRefreshingProfile = false}) {
     if (!mounted) return;
-    final path = _router!.routerDelegate.currentConfiguration.uri.path;
     final me = ref.read(meProvider);
     final profile = me.hasError || (me.isLoading && !retainRefreshingProfile)
         ? null
         : me.valueOrNull;
     final account =
-        path == '/login' ||
-            path == '/verify-email' ||
-            path == '/account-check' ||
-            path.startsWith('/explore') ||
+        _outsideAccount ||
             profile == null ||
             !profile.emailVerified ||
             ref.read(emailVerificationRequiredTokenProvider) != null ||
