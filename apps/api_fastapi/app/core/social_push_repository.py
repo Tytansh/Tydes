@@ -12,6 +12,8 @@ import hashlib
 import os
 import secrets
 
+from pydantic import ValidationError
+
 from app.core.database import database_connection
 from app.core.models import SocialComment, SocialNotification, SocialPost, User
 from app.core.push_repository import SESSION_AGE
@@ -214,13 +216,29 @@ class SocialPushRepository:
                     or _aware(row["updated_at"]) > created or row["revision"] != row["delivery_revision"]
                     or row["user_id"] != row["recipient_user_id"] or not allows_canary_user(row["user_id"])):
                 return None
-            user = User.model_validate(row["user_payload"])
             payload = row["source_payload"]
-            source = SocialNotification.model_validate(payload)
+            # A non-null marker is already read regardless of its formatting.
+            # In particular PostgreSQL's NOW()::text need not use Pydantic's
+            # datetime format. Never turn malformed/read source data into a
+            # retryable error, or allow it to reach provider work.
+            if not isinstance(payload, dict) or payload.get("read_at") is not None:
+                return None
+            try:
+                user = User.model_validate(row["user_payload"])
+                source = SocialNotification.model_validate(payload)
+            except ValidationError:
+                return None
             if (user.id != row["user_id"] or user.banned or not user.email_verified
                     or source.id != row["notification_id"] or source.recipient_user_id != user.id
                     or source.actor_user_id != row["actor_user_id"] or source.read_at is not None
-                    or _aware(source.created_at) != created or not self._current_activity(connection, source, payload)):
+                    or _aware(source.created_at) != created):
+                return None
+            try:
+                if not self._current_activity(connection, source, payload):
+                    return None
+            except ValidationError:
+                # Current actor/post/comment records are also authoritative;
+                # malformed records must suppress, not retry, the activity.
                 return None
         if not social_push_enabled() or not allows_canary_user(user.id):
             return None

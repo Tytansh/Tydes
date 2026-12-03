@@ -1,5 +1,6 @@
 """Run the privacy/current-action SQL checks locally without external services."""
-from datetime import datetime, timezone
+from contextlib import contextmanager
+from datetime import datetime, timedelta, timezone
 import json
 import sqlite3
 from types import SimpleNamespace
@@ -178,3 +179,68 @@ def test_social_category_scope_is_fail_closed_without_database_access(monkeypatc
     repo._connect = lambda: pytest.fail("must not touch database")
     assert not social_push_enabled()
     assert repo.materialize() == 0 and repo.claim() == [] and repo.delivery_snapshot({}) is None
+
+
+@pytest.fixture
+def snapshot_source(monkeypatch):
+    """Exercise the full fresh-snapshot validation without PostgreSQL or keys."""
+    monkeypatch.setenv("PUSH_ROLLOUT_MODE", "canary")
+    monkeypatch.setenv("PUSH_CANARY_USER_IDS", "owner")
+    monkeypatch.setenv("SOCIAL_PUSH_ENABLED", "true")
+    now = datetime.now(timezone.utc)
+    created = now - timedelta(seconds=30)
+    user = User(id="owner", email="owner@example.com", display_name="Owner", home_region="", locale="en", email_verified=True)
+    payload = SocialNotification(id="notification", recipient_user_id="owner", actor_user_id="actor",
+        actor_name="Actor", type="like", message="Private activity", post_id="post", created_at=created).model_dump(mode="json")
+    row = {"source_created_at": created, "source_now_created_at": created,
+           "session_created_at": now - timedelta(days=1), "updated_at": now - timedelta(minutes=2),
+           "revision": 1, "delivery_revision": 1, "user_id": "owner", "recipient_user_id": "owner",
+           "actor_user_id": "actor", "notification_id": "notification", "source_payload": payload,
+           "user_payload": user.model_dump(mode="json"), "id": "push_owner", "platform": "web",
+           "installation_id": "installation_0000001", "generation": "generation_00000001",
+           "secret_payload": {"endpoint": "synthetic-never-sent"}}
+    connection = SimpleNamespace(execute=lambda *_args, **_kwargs: SimpleNamespace(fetchone=lambda: row))
+    @contextmanager
+    def connect():
+        yield connection
+    repo = object.__new__(SocialPushRepository)
+    repo._connect = connect
+    repo._current_activity = lambda *_args: True
+    return SimpleNamespace(repo=repo, row=row, payload=payload, claim={"id": "delivery", "lease_token": "lease"})
+
+
+@pytest.mark.parametrize("read_at", ["2026-12-02 13:43:28.696827+00", "not-a-date", "", False, 0, {}, []])
+def test_any_non_null_raw_read_marker_suppresses_before_source_model_parsing(snapshot_source, read_at):
+    env = snapshot_source
+    env.payload["read_at"] = read_at
+    env.repo._current_activity = lambda *_args: pytest.fail("read source must not query current activity")
+    assert env.repo.delivery_snapshot(env.claim) is None
+
+
+@pytest.mark.parametrize("payload", [None, [], "malformed", {}, {"type": "like"}])
+def test_invalid_source_payload_is_suppressed_without_retryable_validation_error(snapshot_source, payload):
+    env = snapshot_source
+    env.row["source_payload"] = payload
+    assert env.repo.delivery_snapshot(env.claim) is None
+
+
+def test_malformed_unread_source_datetime_is_suppressed(snapshot_source):
+    env = snapshot_source
+    env.payload["created_at"] = "not-a-date"
+    assert env.repo.delivery_snapshot(env.claim) is None
+
+
+@pytest.mark.parametrize("remove_marker", [False, True])
+def test_null_or_absent_read_marker_keeps_valid_unread_source_eligible(snapshot_source, remove_marker):
+    env = snapshot_source
+    if remove_marker:
+        env.payload.pop("read_at", None)
+    assert env.repo.delivery_snapshot(env.claim)["event"]["activity"] == "like"
+
+
+def test_malformed_authoritative_actor_or_content_is_suppressed(snapshot_source):
+    env = snapshot_source
+    def malformed_activity(*_args):
+        SocialComment.model_validate({"created_at": "not-a-date"})
+    env.repo._current_activity = malformed_activity
+    assert env.repo.delivery_snapshot(env.claim) is None
