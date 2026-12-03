@@ -70,6 +70,8 @@ class _PreviewPlatform implements PushPlatform {
   @override
   Future<Map<String, String>?> takeInitialNotification() async => null;
   @override
+  Future<void> acknowledgeOpen(String eventId, String generation) async {}
+  @override
   Future<void> dispose() async {}
 }
 

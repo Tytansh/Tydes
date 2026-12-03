@@ -74,13 +74,19 @@ class _SurfTravelAppState extends ConsumerState<SurfTravelApp>
         );
         if (widget.enableRemotePush) {
           _pushCoordinator!.onOpenAlerts = () {
-            if (!mounted) return;
+            final router = _router;
+            if (!mounted || router == null) {
+              throw StateError('Push destination unavailable');
+            }
             ref.read(currentTabProvider.notifier).state = 3;
-            _router?.go('/');
+            router.go('/');
           };
           _pushCoordinator!.onOpenSocialNotifications = () {
-            if (!mounted) return;
-            _router?.go('/notifications');
+            final router = _router;
+            if (!mounted || router == null) {
+              throw StateError('Push destination unavailable');
+            }
+            router.go('/notifications');
           };
           _sessionRevisionSubscription = ref.listenManual(
             accountSessionRevisionProvider,
@@ -114,6 +120,9 @@ class _SurfTravelAppState extends ConsumerState<SurfTravelApp>
   void didChangeAppLifecycleState(AppLifecycleState state) {
     _inboxForeground = state == AppLifecycleState.resumed;
     _syncMonitors(refreshInbox: state == AppLifecycleState.resumed);
+    if (state == AppLifecycleState.resumed && widget.enableRemotePush) {
+      unawaited(_pushCoordinator?.checkPendingOpen());
+    }
     if (widget.enableAlertMonitor &&
         _monitorAccount != null &&
         state == AppLifecycleState.resumed) {

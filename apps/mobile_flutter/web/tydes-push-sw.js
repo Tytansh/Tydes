@@ -2,6 +2,7 @@
 'use strict';
 const PUSH_DB = 'tydes-push-v1';
 const PUSH_STORE = 'state';
+const PUSH_VERSION = 'tydes-push-open-v2';
 const idValid = (value) => typeof value === 'string' && /^[A-Za-z0-9_-]{1,160}$/.test(value);
 const generationValid = (value) => typeof value === 'string' && /^[A-Za-z0-9_-]{16,128}$/.test(value);
 const socialActivities = new Set(['like', 'repost', 'event', 'follow', 'comment', 'reply']);
@@ -12,7 +13,10 @@ function pushData(value) {
   if (!['user_id', 'event_id'].every((key) => idValid(data[key]))) return null;
   if (data.type === 'surf_alert' && !['alert_id', 'spot_id'].every((key) => idValid(data[key]))) return null;
   if (data.type === 'social_activity' && !socialActivities.has(data.activity)) return null;
-  return {type: data.type, generation: data.generation, installation_id: data.installation_id, event_id: data.event_id};
+  return {type: data.type, generation: data.generation, installation_id: data.installation_id,
+    user_id: data.user_id, event_id: data.event_id,
+    ...(data.type === 'surf_alert' ? {alert_id: data.alert_id, spot_id: data.spot_id} : {}),
+    ...(data.type === 'social_activity' ? {activity: data.activity} : {})};
 }
 
 function notificationOptions(data) {
@@ -22,19 +26,23 @@ function notificationOptions(data) {
     body: testing ? 'This is a test notification. No surf conditions were evaluated.' : social ? 'You have new activity in TYDES. Open Notifications to review.' : 'Conditions match one of your surf alerts. Open TYDES to review.',
     icon: '/icons/tydes-app-192.png', badge: '/icons/tydes-app-192.png',
     tag: `tydes-${testing ? 'test' : social ? 'activity' : 'surf'}-${data.event_id}`, renotify: false,
-    data: {type: data.type, generation: data.generation, event_id: data.event_id},
+    // Only typed identifiers accompany the notification. No provider URL,
+    // actor name, post preview or message content is retained here.
+    data: {...data},
   };
 }
 
-function readPushBinding() {
+function pushBinding(update) {
   return new Promise((resolve, reject) => {
     let finished = false;
     let db;
+    let tx;
     const timer = setTimeout(() => fail(), 1500);
     function fail() {
       if (finished) return;
       finished = true;
       clearTimeout(timer);
+      try { tx?.abort(); } catch (_) {}
       db?.close();
       reject(new Error('push_storage_unavailable'));
     }
@@ -54,10 +62,21 @@ function readPushBinding() {
       db = open.result;
       if (finished) { db.close(); return; }
       try {
-        const tx = db.transaction(PUSH_STORE, 'readonly');
-        const request = tx.objectStore(PUSH_STORE).get('binding');
+        tx = db.transaction(PUSH_STORE, update ? 'readwrite' : 'readonly');
+        const store = tx.objectStore(PUSH_STORE);
+        const request = store.get('binding');
         let value = null;
-        request.onsuccess = () => { value = request.result || null; };
+        request.onsuccess = () => {
+          if (finished) return;
+          try {
+            value = request.result || null;
+            if (update) {
+              value = update(value);
+              if (value) store.put(value, 'binding');
+              else store.delete('binding');
+            }
+          } catch (_) { fail(); }
+        };
         tx.oncomplete = () => complete(value);
         tx.onerror = tx.onabort = () => fail();
       } catch (_) {
@@ -70,6 +89,10 @@ function readPushBinding() {
 if (typeof self !== 'undefined' && self.addEventListener) {
   self.addEventListener('install', (event) => event.waitUntil(self.skipWaiting()));
   self.addEventListener('activate', (event) => event.waitUntil(self.clients.claim()));
+  self.addEventListener('message', (event) => {
+    if (event.data?.type !== 'tydes-push-version' || !generationValid(event.data.request_id) || !event.ports?.[0]) return;
+    event.ports[0].postMessage({type: 'tydes-push-version', request_id: event.data.request_id, worker_version: PUSH_VERSION});
+  });
   self.addEventListener('push', (event) => event.waitUntil((async () => {
     // No remote fetch before showing: Safari requires a visible notification
     // promptly. Reject malformed/stale bindings instead of leaking old-account
@@ -81,7 +104,7 @@ if (typeof self !== 'undefined' && self.addEventListener) {
       payload = pushData(event.data.json());
     } catch (_) { return; }
     if (!payload) return;
-    const binding = await readPushBinding().catch(() => null);
+    const binding = await pushBinding().catch(() => null);
     if (binding?.phase !== 'active' || binding.generation !== payload.generation) return;
     const title = payload.type === 'push_test' ? 'TYDES notification test' : payload.type === 'social_activity' ? 'TYDES activity' : 'TYDES surf alert';
     await self.registration.showNotification(title, notificationOptions(payload));
@@ -89,11 +112,20 @@ if (typeof self !== 'undefined' && self.addEventListener) {
   self.addEventListener('notificationclick', (event) => {
     event.notification.close();
     event.waitUntil((async () => {
-      const binding = await readPushBinding().catch(() => null);
-      if (binding?.phase !== 'active' || binding.generation !== event.notification.data?.generation) return;
-      const type = event.notification.data?.type;
-      const eventId = event.notification.data?.event_id;
-      if (!['surf_alert', 'push_test', 'social_activity'].includes(type) || !idValid(eventId)) return;
+      const payload = pushData({data: event.notification.data});
+      if (!payload) return;
+      let persisted = false;
+      // Commit the intent before waking/opening any client. Safari can restore
+      // a standalone window without applying WindowClient.navigate(). Flutter
+      // therefore reads this authenticated binding on resume/cold start too.
+      await pushBinding((binding) => {
+        if (binding?.phase !== 'active' || binding.generation !== payload.generation) return binding;
+        persisted = true;
+        return {...binding, pending_open: {...payload, stored_at: Date.now()}};
+      }).catch(() => { persisted = false; });
+      if (!persisted) return;
+      const type = payload.type;
+      const eventId = payload.event_id;
       // Never open a URL from a payload. Authentication and the selected tab
       // are resolved normally by TYDES after this fixed same-origin route.
       // A hash-only navigation can preserve an open Flutter dialog and an
@@ -105,12 +137,21 @@ if (typeof self !== 'undefined' && self.addEventListener) {
       targetUrl.hash = type === 'social_activity' ? '/notifications' : '/alerts';
       const target = targetUrl.href;
       const windows = await self.clients.matchAll({type: 'window', includeUncontrolled: true});
-      const existing = windows.find((client) => new URL(client.url).origin === self.location.origin);
+      const sameOrigin = windows.filter((client) => {
+        try { return new URL(client.url).origin === self.location.origin; }
+        catch (_) { return false; }
+      });
+      // This is only a wake-up signal, never trusted notification data. Each
+      // app reads the one pending intent and rechecks its verified account.
+      for (const client of sameOrigin) {
+        try { client.postMessage({type: 'tydes-push-open'}); } catch (_) {}
+      }
+      const existing = sameOrigin[0];
       if (existing) {
-        await existing.navigate(target);
-        await existing.focus();
+        try { await existing.navigate(target); } catch (_) { /* Durable intent is still available on resume. */ }
+        try { await existing.focus(); } catch (_) {}
       } else {
-        await self.clients.openWindow(target);
+        try { await self.clients.openWindow(target); } catch (_) { /* A later manual open may consume the fresh intent. */ }
       }
     })());
   });

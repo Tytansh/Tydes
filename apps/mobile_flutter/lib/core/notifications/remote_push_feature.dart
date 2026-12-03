@@ -45,6 +45,7 @@ class RemotePushController extends ChangeNotifier implements RemotePushRuntime {
     required void Function(String?) onRegistered,
     required VoidCallback onOpenAlerts,
     VoidCallback? onOpenSocialNotifications,
+    DateTime Function()? now,
   }) : _repository = repository,
        _platform = platform,
        _store = store,
@@ -52,7 +53,8 @@ class RemotePushController extends ChangeNotifier implements RemotePushRuntime {
        _sessionRevision = sessionRevision,
        _onRegistered = onRegistered,
        _onOpenAlerts = onOpenAlerts,
-       _onOpenSocialNotifications = onOpenSocialNotifications {
+       _onOpenSocialNotifications = onOpenSocialNotifications,
+       _now = now ?? DateTime.now {
     _openedSubscription = _platform.opened.listen(_handleOpen);
     _tokenSubscription = _platform.tokenChanges.listen(
       (token) => unawaited(_refreshToken(token)),
@@ -67,6 +69,7 @@ class RemotePushController extends ChangeNotifier implements RemotePushRuntime {
   final void Function(String?) _onRegistered;
   final VoidCallback _onOpenAlerts;
   final VoidCallback? _onOpenSocialNotifications;
+  final DateTime Function() _now;
   late final StreamSubscription<Map<String, String>> _openedSubscription;
   late final StreamSubscription<Map<String, dynamic>> _tokenSubscription;
   UserProfile? _owner;
@@ -84,6 +87,16 @@ class RemotePushController extends ChangeNotifier implements RemotePushRuntime {
   PushOptInRecord? _record;
   final Set<String> _openedEventIds = {};
   final Set<Route<dynamic>> _settingsDialogRoutes = {};
+  _PendingPushOpen? _pendingOpen;
+  bool _checkingOpen = false;
+  int _openReadRevision = 0;
+  int _navigationRevision = 0;
+  bool _restoreAfterPending = false;
+  bool _openSuppressed = false;
+  int _intentRevision = 0;
+  String? _latestOpenBinding;
+  int _latestOpenStoredAt = -1;
+  String? _latestOpenEventId;
   Future<void> _preferenceWrites = Future<void>.value();
 
   Future<void> _writePreference(Future<void> Function() operation) {
@@ -110,6 +123,7 @@ class RemotePushController extends ChangeNotifier implements RemotePushRuntime {
       _registered &&
       _record != null &&
       _platform.name == 'web' &&
+      platformStatus?.configured == true &&
       configuration?.deliveryEnabled == true &&
       configuration?.testEnabled == true;
   bool get canSendTest => testAvailable && !busy;
@@ -127,6 +141,7 @@ class RemotePushController extends ChangeNotifier implements RemotePushRuntime {
     final config = configuration;
     final status = platformStatus;
     return _current &&
+        _pendingOpen == null &&
         !busy &&
         config != null &&
         config.deliveryEnabled &&
@@ -174,13 +189,21 @@ class RemotePushController extends ChangeNotifier implements RemotePushRuntime {
   @override
   Future<void> syncAccount(UserProfile? profile, int sessionRevision) async {
     final owner = profile?.emailVerified == true ? profile : null;
-    if (_owner?.id == owner?.id && _ownerSession == sessionRevision) return;
+    if (_pendingOpen?.sessionRevision != sessionRevision) _pendingOpen = null;
+    if (_owner?.id == owner?.id && _ownerSession == sessionRevision) {
+      await checkPendingOpen();
+      return;
+    }
+    final clearOpenedEvents =
+        _ownerSession != sessionRevision ||
+        (owner != null && _owner != null && owner.id != _owner!.id);
     final operation = ++_operation;
     _setRegistered(false);
     _owner = owner;
     _ownerSession = sessionRevision;
     _sendingTest = false;
-    _openedEventIds.clear();
+    if (clearOpenedEvents) _openedEventIds.clear();
+    _restoreAfterPending = false;
     configuration = null;
     platformStatus = null;
     message = null;
@@ -193,8 +216,14 @@ class RemotePushController extends ChangeNotifier implements RemotePushRuntime {
       final record = PushOptInRecord.decode(raw);
       _record = record;
       if (!_knownPreference && !_enrollmentAttempted) return;
+      final intentRevision = _intentRevision;
       final initial = await _platform.takeInitialNotification();
       if (!_sameOperation(operation)) return;
+      if (initial != null &&
+          record != null &&
+          intentRevision == _intentRevision) {
+        _rememberOpen(initial, record, sessionRevision);
+      }
       await _platform.disable();
       if (!_sameOperation(operation)) return;
       if (raw != null &&
@@ -204,10 +233,16 @@ class RemotePushController extends ChangeNotifier implements RemotePushRuntime {
         });
         if (!_sameOperation(operation)) return;
         _record = null;
+        _pendingOpen = null;
       }
       if (!_current || _record == null) return;
-      if (initial != null && _acceptOpen(initial, _record!)) {
-        _openPayload(initial);
+      await _consumePendingOpen();
+      if (!_sameOperation(operation) || !_current) return;
+      if (_pendingOpen != null) {
+        // Do not rotate the old binding while its verified tap is waiting for
+        // the app/router to attach. A later bounded resume can finish routing.
+        _restoreAfterPending = true;
+        return;
       }
       await _prepare(operation);
       if (operation != _operation || !_current) return;
@@ -366,6 +401,7 @@ class RemotePushController extends ChangeNotifier implements RemotePushRuntime {
       if (operation != _operation || !_current) return;
       _record = record;
       _setRegistered(true);
+      _openSuppressed = false;
       message =
           'Closed-app surf alerts are enabled for this account on this device.';
     } catch (_) {
@@ -401,6 +437,10 @@ class RemotePushController extends ChangeNotifier implements RemotePushRuntime {
     required bool removeServer,
   }) async {
     final operation = ++_operation;
+    _openReadRevision++;
+    _pendingOpen = null;
+    _restoreAfterPending = false;
+    _openSuppressed = true;
     busy = true;
     _sendingTest = false;
     final recordSnapshot = _record;
@@ -445,6 +485,10 @@ class RemotePushController extends ChangeNotifier implements RemotePushRuntime {
 
   @override
   Future<void> beforeSessionEnds() async {
+    _openReadRevision++;
+    _pendingOpen = null;
+    _restoreAfterPending = false;
+    _openSuppressed = true;
     var metadataUnavailable = false;
     if (!_enrollmentAttempted && !_knownPreference && _record == null) {
       try {
@@ -519,59 +563,192 @@ class RemotePushController extends ChangeNotifier implements RemotePushRuntime {
 
   void _handleOpen(Map<String, String> payload) {
     final record = _record;
-    if (!_registered || record == null || !_acceptOpen(payload, record)) return;
-    _openPayload(payload);
+    if (_disposed || _openSuppressed || record == null) return;
+    _rememberOpen(payload, record, _ownerSession);
+    unawaited(_consumePendingOpen());
+  }
+
+  void _rememberOpen(
+    Map<String, String> payload,
+    PushOptInRecord record,
+    int sessionRevision,
+  ) {
+    if (!_matchesRecord(payload, record)) return;
+    final now = _now();
+    var expires = now.add(const Duration(minutes: 2));
+    if (_platform.name == 'web') {
+      final stored = int.tryParse(payload['stored_at'] ?? '');
+      if (stored == null ||
+          stored <= 0 ||
+          stored > now.millisecondsSinceEpoch) {
+        return;
+      }
+      final age = now.millisecondsSinceEpoch - stored;
+      if (age > const Duration(minutes: 2).inMilliseconds) return;
+      final binding =
+          '${record.accountId}:${record.installationId}:${record.generation}:$sessionRevision';
+      if (_latestOpenBinding == binding &&
+          (stored < _latestOpenStoredAt ||
+              (stored == _latestOpenStoredAt &&
+                  payload['event_id'] != _latestOpenEventId))) {
+        return;
+      }
+      _latestOpenBinding = binding;
+      _latestOpenStoredAt = stored;
+      _latestOpenEventId = payload['event_id'];
+      expires = now.add(
+        Duration(milliseconds: const Duration(minutes: 2).inMilliseconds - age),
+      );
+    }
+    final previous = _pendingOpen;
+    if (previous?.payload['event_id'] == payload['event_id'] &&
+        previous?.payload['generation'] == payload['generation']) {
+      return;
+    }
+    _pendingOpen = _PendingPushOpen(
+      Map<String, String>.unmodifiable(payload),
+      record,
+      sessionRevision,
+      expires,
+    );
+    _intentRevision++;
+  }
+
+  @override
+  Future<void> checkPendingOpen() async {
+    if (_disposed || _openSuppressed || _checkingOpen || _record == null) {
+      return;
+    }
+    _checkingOpen = true;
+    final revision = _openReadRevision;
+    final record = _record!;
+    final session = _ownerSession;
+    final intentRevision = _intentRevision;
+    try {
+      final payload = await _platform.takeInitialNotification();
+      if (_disposed ||
+          revision != _openReadRevision ||
+          session != _ownerSession ||
+          session != _sessionRevision()) {
+        return;
+      }
+      if (payload != null && intentRevision == _intentRevision) {
+        _rememberOpen(payload, record, session);
+      }
+      await _consumePendingOpen();
+      if (_restoreAfterPending && _pendingOpen == null && _current && !busy) {
+        _restoreAfterPending = false;
+        await prepare();
+        if (_current &&
+            _configured &&
+            platformStatus?.permission == 'granted') {
+          await _enroll(mayPrompt: false);
+        }
+      }
+    } catch (_) {
+      // Retain the bounded owned intent for another resume; never invent a tap.
+    } finally {
+      _checkingOpen = false;
+    }
+  }
+
+  Future<void> _consumePendingOpen() async {
+    final pending = _pendingOpen;
+    if (pending == null || _disposed || _openSuppressed) return;
+    if (_now().isAfter(pending.expiresAt) ||
+        pending.sessionRevision != _sessionRevision()) {
+      _pendingOpen = null;
+      return;
+    }
+    if (!_current || _record == null) return;
+    final record = _record!;
+    if (record.accountId != pending.record.accountId ||
+        record.installationId != pending.record.installationId ||
+        record.generation != pending.record.generation ||
+        !_acceptOpen(pending.payload, record)) {
+      _pendingOpen = null;
+      return;
+    }
+    final payload = pending.payload;
+    final eventId = payload['event_id']!;
+    if (!_openedEventIds.contains(eventId)) {
+      try {
+        _openPayload(payload);
+      } catch (_) {
+        return; // No destination/route acknowledgment: keep until retry/expiry.
+      }
+      _navigationRevision++;
+      _openedEventIds.add(eventId);
+      if (_openedEventIds.length > 100) {
+        _openedEventIds.remove(_openedEventIds.first);
+      }
+    }
+    if (identical(_pendingOpen, pending)) _pendingOpen = null;
+    try {
+      await _platform.acknowledgeOpen(eventId, payload['generation']!);
+    } catch (_) {
+      // A duplicate wake may re-ack, but can never navigate the same event twice.
+    }
   }
 
   void _openPayload(Map<String, String> payload) {
+    final social = payload['type'] == 'social_activity';
+    if (social && _onOpenSocialNotifications == null) {
+      throw StateError('Push destination unavailable');
+    }
     // Native notification taps can arrive while this imperative dialog is
     // open. Remove only our own route, never unrelated page/editor routes.
     for (final route in Set<Route<dynamic>>.of(_settingsDialogRoutes)) {
       final navigator = route.navigator;
       if (navigator != null && route.isActive) navigator.removeRoute(route);
     }
-    if (payload['type'] == 'social_activity') {
-      _onOpenSocialNotifications?.call();
+    if (social) {
+      _onOpenSocialNotifications!.call();
     } else {
       _onOpenAlerts();
     }
   }
 
   bool _acceptOpen(Map<String, String> payload, PushOptInRecord record) {
-    if (!_current ||
-        (payload['type'] != 'surf_alert' &&
-            payload['type'] != 'social_activity') ||
+    return _current &&
+        record.accountId == _owner!.id &&
+        _matchesRecord(payload, record);
+  }
+
+  bool _matchesRecord(Map<String, String> payload, PushOptInRecord record) {
+    if ((payload['type'] != 'surf_alert' &&
+            payload['type'] != 'social_activity' &&
+            !(_platform.name == 'web' && payload['type'] == 'push_test')) ||
         (payload['type'] == 'social_activity' &&
             !socialPushActivities.contains(payload['activity'])) ||
         payload['user_id'] != record.accountId ||
         payload['installation_id'] != record.installationId ||
         payload['generation'] != record.generation ||
         !validPushIdentifier(payload['event_id']) ||
-        !_openedEventIds.add(payload['event_id']!)) {
+        (payload['type'] == 'surf_alert' &&
+            (!validPushIdentifier(payload['alert_id']) ||
+                !validPushIdentifier(payload['spot_id'])))) {
       return false;
-    }
-    if (_openedEventIds.length > 100) {
-      _openedEventIds.remove(_openedEventIds.first);
     }
     return true;
   }
 
   @override
   Future<void> showSettings(BuildContext context) async {
+    final navigation = _navigationRevision;
     await syncAccount(_currentProfile(), _sessionRevision());
-    if (!_current || !context.mounted) return;
+    if (!_current || !context.mounted || navigation != _navigationRevision) {
+      return;
+    }
     unawaited(prepare());
-    Route<dynamic>? settingsRoute;
+    final settingsRoute = DialogRoute<void>(
+      context: context,
+      settings: const RouteSettings(name: 'tydes-push-settings'),
+      builder: (_) => PushNotificationSettingsDialog(controller: this),
+    );
+    _settingsDialogRoutes.add(settingsRoute);
     try {
-      await showDialog<void>(
-        context: context,
-        routeSettings: const RouteSettings(name: 'tydes-push-settings'),
-        builder: (dialogContext) {
-          settingsRoute = ModalRoute.of(dialogContext);
-          if (settingsRoute != null) _settingsDialogRoutes.add(settingsRoute!);
-          return PushNotificationSettingsDialog(controller: this);
-        },
-      );
+      await Navigator.of(context, rootNavigator: true).push(settingsRoute);
     } finally {
       _settingsDialogRoutes.remove(settingsRoute);
     }
@@ -582,11 +759,26 @@ class RemotePushController extends ChangeNotifier implements RemotePushRuntime {
     if (_disposed) return;
     _disposed = true;
     _operation++;
+    _openReadRevision++;
+    _pendingOpen = null;
     await _openedSubscription.cancel();
     await _tokenSubscription.cancel();
     await _platform.dispose();
     super.dispose();
   }
+}
+
+class _PendingPushOpen {
+  const _PendingPushOpen(
+    this.payload,
+    this.record,
+    this.sessionRevision,
+    this.expiresAt,
+  );
+  final Map<String, String> payload;
+  final PushOptInRecord record;
+  final int sessionRevision;
+  final DateTime expiresAt;
 }
 
 class PushNotificationSettingsDialog extends StatelessWidget {
@@ -630,6 +822,15 @@ class PushNotificationSettingsDialog extends StatelessWidget {
               if (controller.message != null) ...[
                 const SizedBox(height: 12),
                 Text(controller.message!),
+              ],
+              if (controller.configuration?.testEnabled == true &&
+                  controller.platformStatus?.bridgeVersion != null) ...[
+                const SizedBox(height: 8),
+                Text(
+                  controller.platformStatus?.workerReady == true
+                      ? 'Notification tap version: $webPushOpenVersion · ready'
+                      : 'Notification tap update is not ready. Close and reopen TYDES, then check again.',
+                ),
               ],
               const SizedBox(height: 8),
               const Text(

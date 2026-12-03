@@ -1,5 +1,7 @@
 import 'dart:convert';
 
+const webPushOpenVersion = 'tydes-push-open-v2';
+
 const socialPushActivities = {
   'like',
   'repost',
@@ -101,6 +103,9 @@ class PushPlatformStatus {
     this.installed = true,
     this.enabled = false,
     this.generation,
+    this.bridgeVersion,
+    this.workerVersion,
+    this.workerReady = false,
   });
   final bool supported;
   final String permission;
@@ -108,11 +113,18 @@ class PushPlatformStatus {
   final bool installed;
   final bool enabled;
   final String? generation;
+  final String? bridgeVersion;
+  final String? workerVersion;
+  final bool workerReady;
 
   factory PushPlatformStatus.fromWeb(
     Map<Object?, Object?> value,
   ) => PushPlatformStatus(
     supported: value['supported'] == true,
+    configured:
+        value['worker_ready'] == true &&
+        value['bridge_version'] == webPushOpenVersion &&
+        value['worker_version'] == webPushOpenVersion,
     // Desktop browsers support push without a Home Screen installation. Only
     // the explicit iPhone/iPad needs_install signal should gate enrollment.
     installed: value['needs_install'] != true,
@@ -123,6 +135,16 @@ class PushPlatformStatus {
     generation: value['generation'] is String
         ? value['generation'] as String
         : null,
+    bridgeVersion: value['bridge_version'] == webPushOpenVersion
+        ? webPushOpenVersion
+        : null,
+    workerVersion: value['worker_version'] == webPushOpenVersion
+        ? webPushOpenVersion
+        : null,
+    workerReady:
+        value['worker_ready'] == true &&
+        value['bridge_version'] == webPushOpenVersion &&
+        value['worker_version'] == webPushOpenVersion,
   );
 }
 
@@ -142,5 +164,6 @@ abstract interface class PushPlatform {
   Stream<Map<String, String>> get opened;
   Stream<Map<String, dynamic>> get tokenChanges;
   Future<Map<String, String>?> takeInitialNotification();
+  Future<void> acknowledgeOpen(String eventId, String generation);
   Future<void> dispose();
 }

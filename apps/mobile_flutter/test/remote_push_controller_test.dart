@@ -98,7 +98,11 @@ class _Platform implements PushPlatform {
   final enables = <bool>[];
   int disables = 0;
   int binds = 0;
+  int initialReads = 0;
   bool failDisable = false;
+  Future<void>? pendingDisable;
+  bool failAcknowledge = false;
+  final acknowledgements = <Map<String, String>>[];
   String? bound;
   Future<Map<String, dynamic>?>? pendingEnable;
   Future<Map<String, String>?> Function()? initial;
@@ -129,7 +133,9 @@ class _Platform implements PushPlatform {
   Future<void> disable() async {
     disables++;
     if (failDisable) throw StateError('platform unavailable');
+    await pendingDisable;
     bound = null;
+    coldStart = null;
   }
 
   @override
@@ -137,8 +143,21 @@ class _Platform implements PushPlatform {
   @override
   Stream<Map<String, dynamic>> get tokenChanges => rotations.stream;
   @override
-  Future<Map<String, String>?> takeInitialNotification() async =>
-      initial != null ? initial!() : coldStart;
+  Future<Map<String, String>?> takeInitialNotification() async {
+    initialReads++;
+    return initial != null ? initial!() : coldStart;
+  }
+
+  @override
+  Future<void> acknowledgeOpen(String eventId, String generation) async {
+    acknowledgements.add({'event_id': eventId, 'generation': generation});
+    if (failAcknowledge) throw StateError('acknowledgment unavailable');
+    if (coldStart?['event_id'] == eventId &&
+        coldStart?['generation'] == generation) {
+      coldStart = null;
+    }
+  }
+
   @override
   Future<void> dispose() async {
     await events.close();
@@ -155,8 +174,12 @@ class _Fixture {
       currentProfile: () => profile,
       sessionRevision: () => revision,
       onRegistered: (value) => registeredAccount = value,
-      onOpenAlerts: () => opens++,
+      onOpenAlerts: () {
+        if (failOpen) throw StateError('router not attached');
+        opens++;
+      },
       onOpenSocialNotifications: () => socialOpens++,
+      now: () => currentTime ?? DateTime.now(),
     );
   }
   final repository = _Repository();
@@ -169,7 +192,9 @@ class _Fixture {
   int revision = 0;
   String? registeredAccount;
   int opens = 0;
+  bool failOpen = false;
   int socialOpens = 0;
+  DateTime? currentTime;
   late RemotePushController controller;
   Future<void> ready() async {
     await controller.syncAccount(profile, revision);
@@ -194,6 +219,7 @@ Map<String, String> _open(PushOptInRecord record, {String event = 'event_1'}) =>
       'event_id': event,
       'installation_id': record.installationId,
       'generation': record.generation,
+      'stored_at': DateTime.now().millisecondsSinceEpoch.toString(),
     };
 
 Map<String, String> _socialOpen(
@@ -207,13 +233,34 @@ Map<String, String> _socialOpen(
   'event_id': event,
   'installation_id': record.installationId,
   'generation': record.generation,
+  'stored_at': DateTime.now().millisecondsSinceEpoch.toString(),
 };
+
+Map<String, String> _testOpen(
+  PushOptInRecord record, {
+  String event = 'test_1',
+}) => {
+  'type': 'push_test',
+  'user_id': record.accountId,
+  'event_id': event,
+  'installation_id': record.installationId,
+  'generation': record.generation,
+  'stored_at': DateTime.now().millisecondsSinceEpoch.toString(),
+};
+
+const _priorRecord = PushOptInRecord(
+  accountId: 'account_a',
+  registrationId: 'push_previous',
+  installationId: 'installation_0001',
+  generation: 'generation_000001',
+);
 
 class _Runtime implements RemotePushRuntime {
   int syncs = 0;
   int ends = 0;
   bool failEnd = false;
   bool disposed = false;
+  int openChecks = 0;
   @override
   Future<void> syncAccount(UserProfile? profile, int sessionRevision) async {
     syncs++;
@@ -227,6 +274,11 @@ class _Runtime implements RemotePushRuntime {
 
   @override
   Future<void> showSettings(BuildContext context) async {}
+  @override
+  Future<void> checkPendingOpen() async {
+    openChecks++;
+  }
+
   @override
   Future<void> dispose() async {
     disposed = true;
@@ -425,6 +477,325 @@ void main() {
       isFalse,
     );
   });
+
+  test('only a matched actual active-worker handshake configures web push', () {
+    final valid = <String, Object?>{
+      'supported': true,
+      'worker_ready': true,
+      'bridge_version': webPushOpenVersion,
+      'worker_version': webPushOpenVersion,
+    };
+    expect(PushPlatformStatus.fromWeb(valid).configured, isTrue);
+    for (final change in [
+      {'worker_ready': false},
+      {'worker_ready': 'true'},
+      {'worker_version': 'old-worker'},
+      {'worker_version': null},
+      {'bridge_version': 'old-bridge'},
+      {'bridge_version': null},
+    ]) {
+      final status = PushPlatformStatus.fromWeb({...valid, ...change});
+      expect(status.configured, isFalse);
+      expect(status.workerReady, isFalse);
+    }
+    expect(PushPlatformStatus.fromWeb({'supported': true}).configured, isFalse);
+    expect(
+      const PushPlatformStatus(
+        supported: true,
+        permission: 'granted',
+      ).configured,
+      isTrue,
+    );
+  });
+
+  test(
+    'stale web worker disables test despite a retained registration',
+    () async {
+      final f = _Fixture();
+      addTearDown(f.dispose);
+      f.repository.testEnabled = true;
+      await f.enroll();
+      expect(f.controller.canSendTest, isTrue);
+      f.platform.statusValue = const PushPlatformStatus(
+        supported: true,
+        permission: 'granted',
+        configured: false,
+        bridgeVersion: webPushOpenVersion,
+      );
+      await f.controller.prepare();
+      expect(f.controller.canSendTest, isFalse);
+      await f.controller.sendTest();
+      expect(f.repository.tests, isEmpty);
+    },
+  );
+
+  test(
+    'resume reads durable pending tap when no stream wake was delivered',
+    () async {
+      final f = _Fixture();
+      addTearDown(f.dispose);
+      await f.enroll();
+      final record = f.record;
+      f.platform.coldStart = _testOpen(record);
+      await f.controller.checkPendingOpen();
+      expect(f.opens, 1);
+      expect(f.platform.acknowledgements, [
+        {'event_id': 'test_1', 'generation': record.generation},
+      ]);
+      expect(f.platform.coldStart, isNull);
+      await f.controller.checkPendingOpen();
+      expect(f.opens, 1);
+    },
+  );
+
+  test(
+    'same-account sync consumes a missed tap before its early return',
+    () async {
+      final f = _Fixture();
+      addTearDown(f.dispose);
+      await f.enroll();
+      f.platform.coldStart = _testOpen(f.record);
+      await f.controller.syncAccount(f.profile, f.revision);
+      expect(f.opens, 1);
+      expect(f.platform.acknowledgements, hasLength(1));
+    },
+  );
+
+  test(
+    'cold auth loading retains old owned tap until the owner is verified',
+    () async {
+      final f = _Fixture();
+      addTearDown(f.dispose);
+      final owner = f.profile;
+      f.store.value = _priorRecord.encode();
+      f.platform.statusValue = const PushPlatformStatus(
+        supported: true,
+        permission: 'granted',
+      );
+      f.platform.coldStart = _testOpen(_priorRecord);
+      f.profile = null;
+      await f.controller.syncAccount(null, f.revision);
+      expect(f.opens, 0);
+      expect(f.platform.acknowledgements, isEmpty);
+      expect(
+        f.platform.coldStart,
+        isNull,
+      ); // Local disable cleared the JS copy.
+      f.profile = owner;
+      await f.controller.syncAccount(owner, f.revision);
+      expect(f.opens, 1);
+      expect(
+        f.platform.acknowledgements.single['generation'],
+        _priorRecord.generation,
+      );
+      expect(f.record.generation, isNot(_priorRecord.generation));
+      expect(f.platform.enables, [false]);
+    },
+  );
+
+  test(
+    'cold tap waits for router before generation rotation and acknowledgment',
+    () async {
+      final f = _Fixture();
+      addTearDown(f.dispose);
+      f.store.value = _priorRecord.encode();
+      f.platform.statusValue = const PushPlatformStatus(
+        supported: true,
+        permission: 'granted',
+      );
+      f.platform.coldStart = _testOpen(_priorRecord);
+      f.failOpen = true;
+      await f.controller.syncAccount(f.profile, f.revision);
+      expect(f.opens, 0);
+      expect(f.record.generation, _priorRecord.generation);
+      expect(f.platform.acknowledgements, isEmpty);
+      expect(f.platform.enables, isEmpty);
+      f.failOpen = false;
+      await f.controller.checkPendingOpen();
+      expect(f.opens, 1);
+      expect(
+        f.platform.acknowledgements.single['generation'],
+        _priorRecord.generation,
+      );
+      expect(f.platform.enables, [false]);
+      expect(f.record.generation, isNot(_priorRecord.generation));
+    },
+  );
+
+  for (final mismatch in ['account', 'session', 'logout', 'expiry']) {
+    test('pending cold tap cannot survive $mismatch', () async {
+      final f = _Fixture();
+      addTearDown(f.dispose);
+      final owner = f.profile!;
+      final time = DateTime.now();
+      f.currentTime = time;
+      f.store.value = _priorRecord.encode();
+      f.platform.coldStart = {
+        ..._testOpen(_priorRecord),
+        'stored_at': time.millisecondsSinceEpoch.toString(),
+      };
+      f.profile = null;
+      await f.controller.syncAccount(null, f.revision);
+      if (mismatch == 'session') f.revision++;
+      if (mismatch == 'logout') {
+        await f.controller.beforeSessionEnds();
+        f.revision++;
+      }
+      if (mismatch == 'expiry') {
+        f.currentTime = time.add(const Duration(minutes: 3));
+      }
+      f.profile = mismatch == 'account'
+          ? owner.copyWith(id: 'account_b')
+          : owner;
+      await f.controller.syncAccount(f.profile, f.revision);
+      expect(f.opens, 0);
+      expect(f.platform.acknowledgements, isEmpty);
+    });
+  }
+
+  test(
+    'pending web taps require original fresh timestamp and cannot extend TTL',
+    () async {
+      final f = _Fixture();
+      addTearDown(f.dispose);
+      await f.enroll();
+      final now = DateTime.now();
+      f.currentTime = now;
+      for (final stored in [
+        null,
+        '',
+        'not-a-number',
+        now
+            .subtract(const Duration(minutes: 3))
+            .millisecondsSinceEpoch
+            .toString(),
+        now.add(const Duration(minutes: 1)).millisecondsSinceEpoch.toString(),
+      ]) {
+        final payload = _testOpen(f.record)..remove('stored_at');
+        if (stored != null) payload['stored_at'] = stored;
+        f.platform.events.add(payload);
+      }
+      await Future<void>.delayed(Duration.zero);
+      expect(f.opens, 0);
+      expect(f.platform.acknowledgements, isEmpty);
+      f.platform.events.add({
+        ..._testOpen(f.record),
+        'stored_at': now.millisecondsSinceEpoch.toString(),
+      });
+      await Future<void>.delayed(Duration.zero);
+      expect(f.opens, 1);
+    },
+  );
+
+  test('duplicate wake can retry exact ack but never navigate twice', () async {
+    final f = _Fixture();
+    addTearDown(f.dispose);
+    await f.enroll();
+    final value = _testOpen(f.record);
+    f.platform.failAcknowledge = true;
+    f.platform.events.add(value);
+    await Future<void>.delayed(Duration.zero);
+    f.platform.failAcknowledge = false;
+    f.platform.events.add(value);
+    await Future<void>.delayed(Duration.zero);
+    expect(f.opens, 1);
+    expect(f.platform.acknowledgements, hasLength(2));
+  });
+
+  test(
+    'late pending read cannot override a newer stream tap destination',
+    () async {
+      final f = _Fixture();
+      addTearDown(f.dispose);
+      await f.enroll();
+      final now = DateTime.now();
+      f.currentTime = now;
+      final old = {
+        ..._testOpen(f.record),
+        'stored_at': now
+            .subtract(const Duration(seconds: 1))
+            .millisecondsSinceEpoch
+            .toString(),
+      };
+      final blocked = Completer<Map<String, String>?>();
+      f.platform.initial = () => blocked.future;
+      final reading = f.controller.checkPendingOpen();
+      f.platform.events.add({
+        ..._socialOpen(f.record),
+        'stored_at': now.millisecondsSinceEpoch.toString(),
+      });
+      await Future<void>.delayed(Duration.zero);
+      expect(f.socialOpens, 1);
+      blocked.complete(old);
+      await reading;
+      expect(f.opens, 0);
+      expect(f.socialOpens, 1);
+      expect(f.platform.acknowledgements, hasLength(1));
+    },
+  );
+
+  test(
+    'late older stream payload cannot overwrite newest completed tap',
+    () async {
+      final f = _Fixture();
+      addTearDown(f.dispose);
+      await f.enroll();
+      final now = DateTime.now();
+      f.currentTime = now;
+      f.platform.events.add({
+        ..._socialOpen(f.record),
+        'stored_at': now.millisecondsSinceEpoch.toString(),
+      });
+      await Future<void>.delayed(Duration.zero);
+      f.platform.events.add({
+        ..._testOpen(f.record),
+        'stored_at': now
+            .subtract(const Duration(seconds: 1))
+            .millisecondsSinceEpoch
+            .toString(),
+      });
+      await Future<void>.delayed(Duration.zero);
+      expect(f.socialOpens, 1);
+      expect(f.opens, 0);
+      expect(f.platform.acknowledgements, hasLength(1));
+    },
+  );
+
+  test('native cannot treat a synthetic web test as an APNs tap', () async {
+    final f = _Fixture();
+    addTearDown(f.dispose);
+    f.platform.name = 'apns';
+    await f.enroll();
+    f.platform.events.add(_testOpen(f.record));
+    await Future<void>.delayed(Duration.zero);
+    expect(f.opens, 0);
+    expect(f.platform.acknowledgements, isEmpty);
+  });
+
+  test(
+    'ordinary resume does not load deferred push for a non-opted-in account',
+    () async {
+      final store = _MemoryStore();
+      var loads = 0;
+      final provider = Provider(
+        (ref) => RemotePushCoordinator(
+          ref,
+          store,
+          loadFeature: () async {
+            loads++;
+          },
+          runtimeFactory: () => _Runtime(),
+        ),
+      );
+      final container = ProviderContainer();
+      addTearDown(container.dispose);
+      final coordinator = container.read(provider);
+      addTearDown(coordinator.dispose);
+      await coordinator.checkPendingOpen();
+      expect(loads, 0);
+      expect(store.loads, 0);
+    },
+  );
 
   test(
     'normal account startup with no opt-in never fetches config or prompts',
@@ -706,6 +1077,92 @@ void main() {
   );
 
   test(
+    'old account tap cannot route while a new owner waits for disable',
+    () async {
+      final f = _Fixture();
+      addTearDown(f.dispose);
+      await f.enroll();
+      final old = f.record;
+      final blocked = Completer<void>();
+      f.platform.pendingDisable = blocked.future;
+      f.profile = f.profile!.copyWith(id: 'account_b');
+      f.revision++;
+      final switching = f.controller.syncAccount(f.profile, f.revision);
+      await Future<void>.delayed(Duration.zero);
+      f.platform.events.add(_testOpen(old));
+      await Future<void>.delayed(Duration.zero);
+      expect(f.opens, 0);
+      expect(f.platform.acknowledgements, isEmpty);
+      blocked.complete();
+      await switching;
+      expect(f.opens, 0);
+      expect(f.store.value, isNull);
+    },
+  );
+
+  for (final endingSession in [false, true]) {
+    test(
+      'queued tap cannot beat explicit ${endingSession ? 'logout' : 'disable'}',
+      () async {
+        final f = _Fixture();
+        addTearDown(f.dispose);
+        await f.enroll();
+        final old = f.record;
+        final blocked = Completer<void>();
+        f.platform.pendingDisable = blocked.future;
+        final disabling = endingSession
+            ? f.controller.beforeSessionEnds()
+            : f.controller.disable();
+        await Future<void>.delayed(Duration.zero);
+        final readsBeforeResume = f.platform.initialReads;
+        f.platform.coldStart = _testOpen(old);
+        await f.controller.checkPendingOpen();
+        expect(f.platform.initialReads, readsBeforeResume);
+        f.platform.events.add(_testOpen(old));
+        await Future<void>.delayed(Duration.zero);
+        expect(f.opens, 0);
+        expect(f.platform.acknowledgements, isEmpty);
+        blocked.complete();
+        await disabling;
+        expect(f.opens, 0);
+      },
+    );
+  }
+
+  test(
+    'transient null then same-owner refresh cannot unsuppress blocked disable',
+    () async {
+      final f = _Fixture();
+      addTearDown(f.dispose);
+      await f.enroll();
+      final owner = f.profile;
+      final old = f.record;
+      final blocked = Completer<void>();
+      f.platform.pendingDisable = blocked.future;
+      final disabling = f.controller.disable();
+      await Future<void>.delayed(Duration.zero);
+      f.profile = null;
+      final loading = f.controller.syncAccount(null, f.revision);
+      await Future<void>.delayed(Duration.zero);
+      f.profile = owner;
+      final restoring = f.controller.syncAccount(owner, f.revision);
+      await Future<void>.delayed(Duration.zero);
+      final readsBeforeResume = f.platform.initialReads;
+      f.platform.coldStart = _testOpen(old);
+      f.platform.events.add(_testOpen(old));
+      await f.controller.checkPendingOpen();
+      await Future<void>.delayed(Duration.zero);
+      expect(f.platform.initialReads, readsBeforeResume);
+      expect(f.opens, 0);
+      expect(f.platform.acknowledgements, isEmpty);
+      blocked.complete();
+      await Future.wait([disabling, loading, restoring]);
+      expect(f.opens, 0);
+      expect(f.platform.acknowledgements, isEmpty);
+    },
+  );
+
+  test(
     'stored opt-in with granted permission restores without prompting',
     () async {
       final f = _Fixture();
@@ -736,12 +1193,14 @@ void main() {
       final f = _Fixture();
       addTearDown(f.dispose);
       await f.enroll();
+      final tapTime = DateTime.now().millisecondsSinceEpoch - 100;
+      var tapSequence = 0;
       for (final activity in socialPushActivities) {
         final value = _socialOpen(
           f.record,
           event: 'activity_$activity',
           activity: activity,
-        );
+        )..['stored_at'] = (tapTime + tapSequence++).toString();
         f.platform.events.add({...value, 'url': 'https://attacker.invalid'});
         f.platform.events.add(value);
       }
@@ -1075,6 +1534,78 @@ void main() {
       expect(f.repository.tests, isEmpty);
     });
   }
+
+  testWidgets(
+    'missed web test wake dismisses its own real modal even when URL navigation does nothing',
+    (tester) async {
+      final f = _Fixture();
+      addTearDown(f.dispose);
+      f.platform.statusValue = const PushPlatformStatus(
+        supported: true,
+        permission: 'granted',
+        enabled: true,
+      );
+      await f.enroll();
+      late BuildContext pageContext;
+      await tester.pumpWidget(
+        MaterialApp(
+          home: Builder(
+            builder: (context) {
+              pageContext = context;
+              return const Scaffold(body: Text('Unchanged underlying page'));
+            },
+          ),
+        ),
+      );
+      unawaited(f.controller.showSettings(pageContext));
+      await tester.pumpAndSettle();
+      expect(find.byType(PushNotificationSettingsDialog), findsOneWidget);
+      // No worker.navigate implementation or URL change participates here.
+      f.platform.coldStart = _testOpen(f.record);
+      await f.controller.checkPendingOpen();
+      await tester.pumpAndSettle();
+      expect(find.byType(PushNotificationSettingsDialog), findsNothing);
+      expect(find.text('Unchanged underlying page'), findsOneWidget);
+      expect(f.opens, 1);
+      expect(f.platform.acknowledgements, hasLength(1));
+      expect(tester.takeException(), isNull);
+    },
+  );
+
+  testWidgets(
+    'owned notification tap does not dismiss an unrelated top dialog',
+    (tester) async {
+      final f = _Fixture();
+      addTearDown(f.dispose);
+      await f.enroll();
+      late BuildContext pageContext;
+      await tester.pumpWidget(
+        MaterialApp(
+          home: Builder(
+            builder: (context) {
+              pageContext = context;
+              return const Scaffold(body: Text('Page'));
+            },
+          ),
+        ),
+      );
+      unawaited(f.controller.showSettings(pageContext));
+      await tester.pumpAndSettle();
+      unawaited(
+        showDialog<void>(
+          context: pageContext,
+          builder: (_) => const AlertDialog(title: Text('Unrelated editor')),
+        ),
+      );
+      await tester.pumpAndSettle();
+      f.platform.events.add(_testOpen(f.record));
+      await tester.pumpAndSettle();
+      expect(find.byType(PushNotificationSettingsDialog), findsNothing);
+      expect(find.text('Unrelated editor'), findsOneWidget);
+      expect(f.opens, 1);
+      expect(tester.takeException(), isNull);
+    },
+  );
 
   for (final social in [false, true]) {
     testWidgets(

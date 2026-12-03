@@ -13,6 +13,7 @@ abstract class RemotePushRuntime {
   Future<void> syncAccount(UserProfile? profile, int sessionRevision);
   Future<void> beforeSessionEnds();
   Future<void> showSettings(BuildContext context);
+  Future<void> checkPendingOpen();
   Future<void> dispose();
 }
 
@@ -108,8 +109,20 @@ class RemotePushCoordinator {
             feature.createRemotePushRuntime(
               _ref,
               _store,
-              () => onOpenAlerts?.call(),
-              () => onOpenSocialNotifications?.call(),
+              () {
+                final open = onOpenAlerts;
+                if (open == null) {
+                  throw StateError('Push destination unavailable');
+                }
+                open();
+              },
+              () {
+                final open = onOpenSocialNotifications;
+                if (open == null) {
+                  throw StateError('Push destination unavailable');
+                }
+                open();
+              },
             );
         if (_disposed) {
           await runtime.dispose();
@@ -179,6 +192,13 @@ class RemotePushCoordinator {
     final runtime = await _load();
     if (_disposed || !context.mounted) return;
     await runtime.showSettings(context);
+  }
+
+  Future<void> checkPendingOpen() async {
+    // Do not load optional push code for a non-opted-in user's ordinary resume.
+    final runtime = _runtime;
+    if (_disposed || runtime == null) return;
+    await runtime.checkPendingOpen();
   }
 
   void detach() {

@@ -57,5 +57,7 @@ class _IosPushPlatform implements PushPlatform {
   Future<Map<String, String>?> takeInitialNotification() =>
       _ios.takeInitialNotification();
   @override
+  Future<void> acknowledgeOpen(String eventId, String generation) async {}
+  @override
   Future<void> dispose() => _ios.dispose();
 }

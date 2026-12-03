@@ -13,6 +13,14 @@ const workerSource = fs.readFileSync(path.join(web, 'tydes-push-sw.js'), 'utf8')
 const PUBLIC_KEY = createECDH('prime256v1').generateKeys().toString('base64url');
 const GENERATION = 'generation_current_123456789';
 const OLD_GENERATION = 'generation_previous_12345678';
+const PUSH_VERSION = 'tydes-push-open-v2';
+
+class LocalMessageChannel {
+  constructor() {
+    this.port1 = {onmessage: null, close() {}, start() {}};
+    this.port2 = {close() {}, postMessage: (data) => setImmediate(() => this.port1.onmessage?.({data}))};
+  }
+}
 
 function deferred() {
   let resolve, reject;
@@ -57,7 +65,8 @@ function world() {
                 };
               },
             };
-            const work = value.txTail.then(() => new Promise((resolve) => setImmediate(() => {
+            const transactionGate = value.transactionGate;
+            const work = value.txTail.then(() => transactionGate?.promise).then(() => new Promise((resolve) => setImmediate(() => {
               const snapshot = new Map(value.data);
               while (operations.length && !aborted) {
                 const operation = operations.shift();
@@ -91,8 +100,41 @@ function world() {
       return result;
     },
   };
+  const registrationEvents = new Map();
+  value.worker = (version = PUSH_VERSION) => {
+    const listeners = new Map();
+    return {
+      state: 'activated', scriptURL: 'https://tydes.io/tydes-push-sw.js', version,
+      addEventListener(name, callback) { listeners.set(name, callback); },
+      removeEventListener(name, callback) { if (listeners.get(name) === callback) listeners.delete(name); },
+      changeState(state) { this.state = state; listeners.get('statechange')?.(); },
+      postMessage(message, ports) {
+        value.calls.push('workerVersion');
+        if (value.silentWorker) return;
+        ports[0].postMessage({type: 'tydes-push-version', request_id: message.request_id, worker_version: version});
+      },
+    };
+  };
   value.registration = {
-    active: {state: 'activated', scriptURL: 'https://tydes.io/tydes-push-sw.js'},
+    active: value.worker(),
+    addEventListener(name, callback) { registrationEvents.set(name, callback); },
+    removeEventListener(name, callback) { if (registrationEvents.get(name) === callback) registrationEvents.delete(name); },
+    async update() {
+      value.calls.push('workerUpdate');
+      if (value.updateVersion) {
+        const next = value.worker(value.updateVersion);
+        if (value.delayedUpdate) {
+          next.state = 'installing';
+          this.installing = next;
+          value.activateUpdate = () => {
+            this.installing = null;
+            this.active = next;
+            next.changeState('activated');
+          };
+        } else this.active = next;
+        registrationEvents.get('updatefound')?.();
+      } else throw new Error('No worker update available');
+    },
     pushManager: {
       async getSubscription() {
         value.calls.push('getSubscription');
@@ -135,6 +177,8 @@ function world() {
 
 function bridge(value = world(), options = {}) {
   const events = new Map();
+  const serviceWorkerEvents = new Map();
+  const documentEvents = new Map();
   const timers = new Map();
   let nextTimer = 0;
   const notification = {
@@ -155,6 +199,7 @@ function bridge(value = world(), options = {}) {
       standalone: options.standalone ?? false,
       locks: options.noLocks ? undefined : value.locks,
       serviceWorker: {
+        addEventListener(name, callback) { serviceWorkerEvents.set(name, callback); },
         async register(script, config) {
           value.calls.push('register');
           assert.equal(script, '/tydes-push-sw.js');
@@ -166,6 +211,10 @@ function bridge(value = world(), options = {}) {
       },
     },
     indexedDB: value.indexedDB, PushManager: function () {}, Notification: notification,
+    MessageChannel: LocalMessageChannel,
+    CustomEvent: class { constructor(type) { this.type = type; } },
+    dispatchEvent(event) { value.calls.push('wake:' + event.type); },
+    document: {visibilityState: 'visible', addEventListener(name, callback) { documentEvents.set(name, callback); }},
     crypto: {randomUUID}, atob: (input) => Buffer.from(input, 'base64').toString('latin1'),
     addEventListener(name, callback) { events.set(name, callback); },
     setTimeout(callback) { timers.set(++nextTimer, callback); return nextTimer; },
@@ -175,7 +224,7 @@ function bridge(value = world(), options = {}) {
   const context = vm.createContext({window: root, URL, console: new Proxy({}, {get: () => (...args) => value.logs.push(args)})});
   vm.runInContext(bridgeSource, context, {filename: 'tydes-push.js'});
   return {
-    api: root.TydesPush, root, value, events,
+    api: root.TydesPush, root, value, events, serviceWorkerEvents, documentEvents,
     expire() { const active = [...timers.values()]; timers.clear(); active.forEach((callback) => callback()); },
   };
 }
@@ -208,9 +257,11 @@ function worker(value = world()) {
       events.get('push')({data: {text: () => text ?? JSON.stringify(payload), json: () => payload}, waitUntil(promise) { task = promise; }});
       await task;
     },
-    async click(data) {
+    async click(data, {raw = false} = {}) {
       let task;
-      events.get('notificationclick')({notification: {data, close() { value.closed++; }}, waitUntil(promise) { task = promise; }});
+      const typed = raw ? data : {user_id: 'user_test', installation_id: 'installation_123456789',
+        alert_id: 'alert_test', spot_id: 'spot_test', activity: 'like', ...data};
+      events.get('notificationclick')({notification: {data: typed, close() { value.closed++; }}, waitUntil(promise) { task = promise; }});
       await task;
     },
   };
@@ -513,7 +564,7 @@ test('worker has no fetch handler, no network/cache access, and ignores injected
   assert.equal(notification.options.renotify, false);
   assert.equal(JSON.stringify(notification).includes('UNTRUSTED'), false);
   assert.equal(JSON.stringify(notification).includes('evil.invalid'), false);
-  assert.equal(JSON.stringify(notification).includes('user_test'), false);
+  assert.equal((notification.title + notification.options.body).includes('user_test'), false);
   assert.deepEqual(harness.value.logs, []);
 });
 
@@ -539,7 +590,7 @@ test('diagnostic push uses truthful fixed wording without requiring a fake forec
   assert.equal(notification.options.tag, 'tydes-test-test_123');
   assert.equal(notification.options.data.type, 'push_test');
   assert.equal(JSON.stringify(notification).includes('UNTRUSTED'), false);
-  assert.equal(JSON.stringify(notification).includes('user_test'), false);
+  assert.equal((notification.title + notification.options.body).includes('user_test'), false);
   assert.equal(JSON.stringify(notification).includes('evil.invalid'), false);
   assert.deepEqual(harness.value.logs, []);
 });
@@ -579,7 +630,7 @@ test('all social activities show fixed private-safe copy without trusting presen
     assert.equal(notification.options.body, 'You have new activity in TYDES. Open Notifications to review.');
     assert.equal(notification.options.data.type, 'social_activity');
     assert.equal(JSON.stringify(notification).includes('PRIVATE'), false);
-    assert.equal(JSON.stringify(notification).includes('user_test'), false);
+    assert.equal((notification.title + notification.options.body).includes('user_test'), false);
     assert.equal(JSON.stringify(notification).includes('private_post'), false);
     assert.equal(JSON.stringify(notification).includes('evil.invalid'), false);
   }
@@ -740,4 +791,241 @@ test('notification click rejects missing or injected event IDs before any naviga
   }
   assert.deepEqual(harness.value.opened, []);
   assert.deepEqual(harness.value.navigated, []);
+});
+
+test('active worker handshake proves the running revision, not the registered script URL', async () => {
+  const harness = bridge();
+  const status = JSON.parse(await harness.api.status());
+  assert.equal(status.bridge_version, PUSH_VERSION);
+  assert.equal(status.worker_version, PUSH_VERSION);
+  assert.equal(status.worker_ready, true);
+  assert.equal(harness.value.calls.filter((call) => call === 'workerVersion').length, 1);
+  await harness.api.status();
+  assert.equal(harness.value.calls.filter((call) => call === 'workerVersion').length, 1);
+  // The same URL can now refer to an older/different active worker object.
+  harness.value.registration.active = harness.value.worker('old-script');
+  const stale = JSON.parse(await harness.api.status());
+  assert.equal(stale.worker_ready, false);
+  assert.equal(stale.worker_version, null);
+  assert.equal(stale.enabled, false);
+});
+
+test('outdated worker is updated and handshaken before enrollment can succeed', async () => {
+  const value = world();
+  value.registration.active = value.worker('old-script');
+  value.updateVersion = PUSH_VERSION;
+  const harness = bridge(value);
+  const status = JSON.parse(await harness.api.status());
+  assert.equal(status.worker_ready, true);
+  assert.equal(value.calls.includes('workerUpdate'), true);
+  assert.equal(value.calls.filter((call) => call === 'workerVersion').length, 2);
+  await harness.api.enable(PUBLIC_KEY, GENERATION);
+  await harness.api.bind(GENERATION);
+  assert.equal(JSON.parse(await harness.api.status()).enabled, true);
+});
+
+test('a silent or foreign worker never declares current readiness or enrolls', async () => {
+  for (const foreign of [false, true]) {
+    const value = world();
+    if (foreign) value.registration.active.scriptURL = 'https://tydes.io/foreign-worker.js';
+    else value.silentWorker = true;
+    const harness = bridge(value);
+    const checking = harness.api.status();
+    await tick(); await tick();
+    harness.expire();
+    const status = JSON.parse(await checking);
+    assert.equal(status.worker_ready, false);
+    assert.equal(status.worker_version, null);
+    assert.equal(status.enabled, false);
+    assert.equal(value.subscriptions.length, 0);
+  }
+});
+
+test('worker version response is request-bound and contains no subscription or binding data', async () => {
+  const harness = worker();
+  const responses = [];
+  harness.events.get('message')({data: {type: 'tydes-push-version', request_id: 'request_1234567890'}, ports: [{postMessage(value) { responses.push(value); }}]});
+  assert.deepEqual(JSON.parse(JSON.stringify(responses)), [{type: 'tydes-push-version', request_id: 'request_1234567890', worker_version: PUSH_VERSION}]);
+  harness.events.get('message')({data: {type: 'tydes-push-version', request_id: '../secret'}, ports: [{postMessage() { throw new Error('invalid nonce'); }}]});
+});
+
+for (const navigation of ['no-op', 'rejected']) {
+  test(`typed tap intent survives ${navigation} window navigation and can be read after a missed wake-up`, async () => {
+    const value = world();
+    const app = bridge(value);
+    const push = worker(value);
+    activate(value);
+    const wakeSignals = [];
+    value.windows = [{
+      url: 'https://tydes.io/#/alerts',
+      postMessage(signal) {
+        assert.ok(value.data.get('binding').pending_open, 'intent must commit before wake-up');
+        wakeSignals.push(signal);
+      },
+      async navigate() { if (navigation === 'rejected') throw new Error('Safari restored existing window'); },
+      async focus() { value.focused.push(true); },
+    }];
+    await push.click({...testPayload().data, url: 'https://evil.invalid/private'});
+    assert.deepEqual(JSON.parse(JSON.stringify(wakeSignals)), [{type: 'tydes-push-open'}]);
+    assert.deepEqual(value.focused, [true]);
+    const first = JSON.parse(await app.api.takePendingOpen());
+    assert.equal(first.type, 'push_test');
+    assert.equal(first.user_id, 'user_test');
+    assert.equal(first.event_id, 'test_123');
+    assert.equal(typeof first.stored_at, 'string');
+    assert.equal(JSON.stringify(first).includes('evil.invalid'), false);
+    assert.equal(JSON.stringify(first).includes('PRIVATE'), false);
+    assert.deepEqual(JSON.parse(await app.api.takePendingOpen()), first, 'reading must not consume');
+    // The wake-up was missed while suspended; focus/pageshow still request a
+    // bounded metadata recheck without rotating an enrollment generation.
+    app.events.get('focus')({});
+    app.events.get('pageshow')({});
+    assert.equal(value.calls.filter((call) => call === 'wake:tydes-push-open').length, 2);
+    await app.api.acknowledgeOpen(first.event_id, first.generation);
+    assert.equal(await app.api.takePendingOpen(), 'null');
+    assert.equal(value.data.get('binding').generation, GENERATION);
+  });
+}
+
+test('pending social and surf intents preserve only their typed routing IDs', async () => {
+  for (const source of [socialPayload('event'), payload()]) {
+    const value = world();
+    activate(value);
+    const push = worker(value);
+    await push.push(source);
+    const shown = value.shown[0];
+    await push.click(shown.options.data, {raw: true});
+    const result = JSON.parse(await bridge(value).api.takePendingOpen());
+    assert.equal(result.type, source.data.type);
+    assert.equal(JSON.stringify(result).includes('PRIVATE'), false);
+    assert.equal(JSON.stringify(result).includes('UNTRUSTED'), false);
+    assert.equal(JSON.stringify(result).includes('evil.invalid'), false);
+    assert.equal(result.activity, source.data.type === 'social_activity' ? 'event' : undefined);
+    assert.equal(result.spot_id, source.data.type === 'surf_alert' ? 'spot_test' : undefined);
+  }
+});
+
+test('exact acknowledgement cannot erase a newer event or a different generation', async () => {
+  const value = world();
+  activate(value);
+  const push = worker(value);
+  const app = bridge(value);
+  await push.click(testPayload().data);
+  await app.api.acknowledgeOpen('another_event', GENERATION);
+  assert.equal(JSON.parse(await app.api.takePendingOpen()).event_id, 'test_123');
+  await app.api.acknowledgeOpen('test_123', OLD_GENERATION);
+  assert.equal(JSON.parse(await app.api.takePendingOpen()).event_id, 'test_123');
+  await push.click({...testPayload().data, event_id: 'newer_event'});
+  await app.api.acknowledgeOpen('test_123', GENERATION);
+  assert.equal(JSON.parse(await app.api.takePendingOpen()).event_id, 'newer_event');
+  await app.api.acknowledgeOpen('newer_event', GENERATION);
+  await app.api.acknowledgeOpen('newer_event', GENERATION);
+  assert.equal(await app.api.takePendingOpen(), 'null');
+});
+
+test('expired, future, malformed and old-generation pending intents fail closed', async () => {
+  const value = world();
+  const app = bridge(value);
+  for (const change of [{stored_at: Date.now() - 120001}, {stored_at: Date.now() + 10000}, {stored_at: 'not a number'},
+    {generation: OLD_GENERATION}, {user_id: '../account'}, {installation_id: 'short'}, {type: 'unknown'}]) {
+    activate(value);
+    value.data.set('binding', {...value.data.get('binding'), pending_open: {...testPayload().data, stored_at: Date.now(), ...change}});
+    assert.equal(await app.api.takePendingOpen(), 'null');
+    assert.equal(value.data.get('binding').pending_open, undefined);
+  }
+});
+
+test('logout clears pending intent and a stale read cannot revive it', async () => {
+  const value = world();
+  activate(value);
+  const app = bridge(value);
+  await worker(value).click(testPayload().data);
+  const gate = value.openGate = deferred();
+  const reading = app.api.takePendingOpen();
+  const rejected = assert.rejects(reading, /push_account_changed/);
+  await tick();
+  const disabling = app.api.disable();
+  gate.resolve();
+  await rejected;
+  await disabling;
+  assert.equal(value.data.has('binding'), false);
+  assert.equal(await app.api.takePendingOpen(), 'null');
+});
+
+test('click persistence failure does not pretend to navigate and old banners cannot fabricate a binding', async () => {
+  for (const field of ['idbError', 'transactionError']) {
+    const value = world();
+    activate(value);
+    value[field] = true;
+    await worker(value).click(testPayload().data);
+    assert.equal(value.data.get('binding').pending_open, undefined);
+    assert.deepEqual(value.opened, []);
+    assert.deepEqual(value.focused, []);
+  }
+  const value = world();
+  activate(value);
+  await worker(value).click({type: 'push_test', generation: GENERATION, event_id: 'test_123'}, {raw: true});
+  assert.equal(value.data.get('binding').pending_open, undefined);
+  assert.deepEqual(value.opened, []);
+});
+
+test('wake-up events carry no payload and only owned service-worker signals are accepted', async () => {
+  const harness = bridge();
+  const received = harness.serviceWorkerEvents.get('message');
+  for (const origin of ['https://evil.invalid', '']) {
+    received({data: {type: 'tydes-push-open'}, origin, source: harness.value.registration.active});
+  }
+  received({data: {type: 'tydes-push-open'}, origin: 'https://tydes.io', source: {scriptURL: 'https://tydes.io/foreign.js'}});
+  assert.equal(harness.value.calls.includes('wake:tydes-push-open'), false);
+  received({data: {type: 'tydes-push-open', url: 'https://evil.invalid', message: 'PRIVATE'}, origin: 'https://tydes.io', source: harness.value.registration.active});
+  harness.documentEvents.get('visibilitychange')();
+  harness.root.document.visibilityState = 'hidden';
+  harness.documentEvents.get('visibilitychange')();
+  assert.equal(harness.value.calls.filter((call) => call === 'wake:tydes-push-open').length, 2);
+  assert.deepEqual(harness.value.logs, []);
+});
+
+test('late updatefound activation is handshaken before reporting current readiness', async () => {
+  const value = world();
+  value.registration.active = value.worker('old-script');
+  value.updateVersion = PUSH_VERSION;
+  value.delayedUpdate = true;
+  const harness = bridge(value);
+  let completed = false;
+  const checking = harness.api.status().then((status) => { completed = true; return JSON.parse(status); });
+  await until(() => typeof value.activateUpdate === 'function');
+  assert.equal(completed, false);
+  assert.equal(value.subscriptions.length, 0);
+  value.activateUpdate();
+  assert.equal((await checking).worker_ready, true);
+  assert.equal(value.calls.filter((call) => call === 'workerVersion').length, 2);
+});
+
+test('a click transaction that times out cannot write an intent after its deadline', async () => {
+  const value = world();
+  activate(value);
+  const gate = value.transactionGate = deferred();
+  const harness = worker(value);
+  const clicking = harness.click(testPayload().data);
+  await tick(); await tick();
+  harness.expire();
+  await clicking;
+  gate.resolve();
+  await tick(); await value.txTail;
+  assert.equal(value.data.get('binding').pending_open, undefined);
+  assert.deepEqual(value.opened, []);
+  assert.deepEqual(value.focused, []);
+});
+
+test('pending read storage failures never acknowledge or disclose an intent', async () => {
+  for (const field of ['idbError', 'transactionError']) {
+    const value = world();
+    activate(value);
+    await worker(value).click(testPayload().data);
+    const saved = structuredClone(value.data.get('binding').pending_open);
+    value[field] = true;
+    await assert.rejects(bridge(value).api.takePendingOpen(), /push_storage_unavailable/);
+    assert.deepEqual(value.data.get('binding').pending_open, saved);
+    assert.deepEqual(value.logs, []);
+  }
 });

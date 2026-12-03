@@ -6,8 +6,12 @@
   const STORE = 'state';
   const SCRIPT = '/tydes-push-sw.js';
   const LOCK = 'tydes-push-enrollment-v1';
+  const VERSION = 'tydes-push-open-v2';
+  const OPEN_TTL = 120000;
+  const validId = (v) => typeof v === 'string' && /^[A-Za-z0-9_-]{1,160}$/.test(v);
   const validGeneration = (v) => typeof v === 'string' && /^[A-Za-z0-9_-]{16,128}$/.test(v);
   let preparation;
+  let verifiedWorker = null;
   let epoch = 0;
   let pending = null;
 
@@ -112,33 +116,183 @@
     ]).finally(() => root.clearTimeout(timer));
   }
 
+  function workerVersion(worker) {
+    return new Promise((resolve, reject) => {
+      if (typeof root.MessageChannel !== 'function' || !worker?.postMessage || !ownedWorker(worker)) {
+        reject(failure('push_worker_unavailable'));
+        return;
+      }
+      const channel = new root.MessageChannel();
+      const requestId = root.crypto.randomUUID();
+      let done = false;
+      const timer = root.setTimeout(() => finish(null), 1500);
+      function finish(version) {
+        if (done) return;
+        done = true;
+        root.clearTimeout(timer);
+        channel.port1.close();
+        channel.port2.close();
+        if (version === VERSION) resolve(version);
+        else reject(failure('push_worker_outdated'));
+      }
+      channel.port1.onmessage = (event) => {
+        const data = event.data;
+        if (data?.type !== 'tydes-push-version' || data.request_id !== requestId) return;
+        finish(data.worker_version);
+      };
+      channel.port1.start?.();
+      try { worker.postMessage({type: 'tydes-push-version', request_id: requestId}, [channel.port2]); }
+      catch (_) { finish(null); }
+    });
+  }
+
+  function verifyActiveWorker(registration) {
+    if (verifiedWorker && registration.active === verifiedWorker && verifiedWorker.state === 'activated') {
+      return Promise.resolve(registration);
+    }
+    return new Promise((resolve, reject) => {
+      let finished = false;
+      let updateRequested = false;
+      const checked = new Set();
+      const watched = new Set();
+      const timer = root.setTimeout(() => finish(null), 6000);
+      function finish(worker) {
+        if (finished) return;
+        finished = true;
+        root.clearTimeout(timer);
+        registration.removeEventListener?.('updatefound', inspect);
+        for (const item of watched) item.removeEventListener?.('statechange', inspect);
+        if (worker && registration.active === worker) {
+          verifiedWorker = worker;
+          resolve(registration);
+        } else {
+          verifiedWorker = null;
+          reject(failure('push_worker_outdated'));
+        }
+      }
+      function update() {
+        if (finished || updateRequested) return;
+        updateRequested = true;
+        if (typeof registration.update !== 'function') { finish(null); return; }
+        Promise.resolve().then(() => registration.update()).then(inspect).catch(() => finish(null));
+      }
+      function inspect() {
+        if (finished) return;
+        for (const item of [registration.installing, registration.waiting, registration.active]) {
+          if (item && !watched.has(item)) {
+            watched.add(item);
+            item.addEventListener?.('statechange', inspect);
+          }
+        }
+        const active = registration.active;
+        if (!active || active.state !== 'activated') {
+          if (!registration.installing && !registration.waiting) update();
+          return;
+        }
+        if (checked.has(active)) return;
+        checked.add(active);
+        workerVersion(active).then(() => {
+          if (registration.active === active) finish(active);
+          else inspect();
+        }).catch(update);
+      }
+      registration.addEventListener?.('updatefound', inspect);
+      inspect();
+    });
+  }
+
   function prepare() {
     if (!support().supported) return Promise.reject(new Error('push_unsupported'));
-    return preparation ||= deadline((async () => {
+    preparation ||= deadline((async () => {
       const registration = await root.navigator.serviceWorker.register(SCRIPT, {scope: '/', updateViaCache: 'none'});
-      const worker = registration.installing || registration.waiting || registration.active;
-      if (!worker) throw new Error('push_worker_unavailable');
-      if (worker.state !== 'activated') {
-        await new Promise((resolve, reject) => {
-          worker.addEventListener('statechange', () => {
-            if (worker.state === 'activated') resolve();
-            if (worker.state === 'redundant') reject(new Error('push_worker_unavailable'));
-          });
-        });
-      }
-      return registration;
-    })()).catch((error) => { preparation = null; return publicFailure(error); });
+      return verifyActiveWorker(registration);
+    })()).catch((error) => { preparation = null; verifiedWorker = null; return publicFailure(error); });
+    // A different worker can become active after the first check. Never cache
+    // readiness solely because the public script URL was registered earlier.
+    return preparation.then((registration) => verifyActiveWorker(registration)).catch((error) => {
+      preparation = null;
+      verifiedWorker = null;
+      return publicFailure(error);
+    });
   }
 
   async function status() {
-    const result = {...support(), enabled: false, generation: null};
+    const result = {...support(), enabled: false, generation: null,
+      bridge_version: VERSION, worker_version: null, worker_ready: false};
     if (!result.supported) return JSON.stringify(result);
-    const registration = await prepare();
+    let registration;
+    try { registration = await prepare(); }
+    catch (_) { return JSON.stringify(result); }
+    result.worker_version = VERSION;
+    result.worker_ready = true;
     const [binding, subscription] = await Promise.all([state(), registration.pushManager.getSubscription()]);
     result.enabled = result.permission === 'granted' && !!subscription && binding?.phase === 'active' && validGeneration(binding.generation);
     result.generation = result.enabled ? binding.generation : null;
     return JSON.stringify(result);
   }
+
+  function pendingPayload(binding) {
+    const data = binding?.pending_open;
+    if (binding?.phase !== 'active' || !data || !validGeneration(data.generation) || binding.generation !== data.generation ||
+        !validGeneration(data.installation_id) || !['surf_alert', 'push_test', 'social_activity'].includes(data.type) ||
+        !validId(data.user_id) || !validId(data.event_id) || !Number.isSafeInteger(data.stored_at) ||
+        data.stored_at > Date.now() || Date.now() - data.stored_at > OPEN_TTL) return null;
+    if (data.type === 'surf_alert' && (!validId(data.alert_id) || !validId(data.spot_id))) return null;
+    if (data.type === 'social_activity' && !['like', 'repost', 'event', 'follow', 'comment', 'reply'].includes(data.activity)) return null;
+    return {type: data.type, user_id: data.user_id, event_id: data.event_id,
+      installation_id: data.installation_id, generation: data.generation, stored_at: String(data.stored_at),
+      ...(data.type === 'surf_alert' ? {alert_id: data.alert_id, spot_id: data.spot_id} : {}),
+      ...(data.type === 'social_activity' ? {activity: data.activity} : {})};
+  }
+
+  async function takePendingOpen() {
+    if (!('serviceWorker' in root.navigator) || !('indexedDB' in root)) return 'null';
+    const operation = epoch;
+    let value = null;
+    await state((binding) => {
+      value = pendingPayload(binding);
+      if (binding?.pending_open && !value) {
+        const {pending_open: ignored, ...current} = binding;
+        return current;
+      }
+      return binding;
+    }, () => assertCurrent(operation));
+    assertCurrent(operation);
+    return JSON.stringify(value);
+  }
+
+  async function acknowledgeOpen(eventId, generation) {
+    if (!validId(eventId) || !validGeneration(generation)) throw failure('push_binding_invalid');
+    const operation = epoch;
+    await state((binding) => {
+      if (binding?.phase !== 'active' || binding.generation !== generation ||
+          binding.pending_open?.event_id !== eventId || binding.pending_open?.generation !== generation) return binding;
+      const {pending_open: ignored, ...current} = binding;
+      return current;
+    }, () => assertCurrent(operation));
+  }
+
+  function wakePendingOpen() {
+    if (typeof root.dispatchEvent === 'function' && typeof root.CustomEvent === 'function') {
+      root.dispatchEvent(new root.CustomEvent('tydes-push-open'));
+    }
+  }
+
+  function ownedWorker(source) {
+    try {
+      const url = new URL(source?.scriptURL);
+      return url.origin === root.location.origin && url.pathname === SCRIPT;
+    } catch (_) { return false; }
+  }
+
+  root.navigator.serviceWorker?.addEventListener?.('message', (event) => {
+    if (event.data?.type === 'tydes-push-open' && event.origin === root.location.origin && ownedWorker(event.source)) wakePendingOpen();
+  });
+  root.addEventListener('pageshow', wakePendingOpen);
+  root.addEventListener('focus', wakePendingOpen);
+  root.document?.addEventListener('visibilitychange', () => {
+    if (root.document.visibilityState === 'visible') wakePendingOpen();
+  });
 
   function keyBytes(value) {
     if (typeof value !== 'string' || !/^[A-Za-z0-9_-]{86,90}$/.test(value)) throw new Error('push_key_unavailable');
@@ -232,6 +386,7 @@
     ++epoch;
     pending = null;
     preparation = null;
+    verifiedWorker = null;
     // A browser without service workers cannot hold an earlier Web Push
     // registration. Do not require IndexedDB merely to sign in or out there.
     if (!('serviceWorker' in root.navigator)) return;
@@ -275,5 +430,5 @@
       disable().catch(() => {});
     }
   });
-  root.TydesPush = Object.freeze({status, enable, bind, disable});
+  root.TydesPush = Object.freeze({status, enable, bind, disable, takePendingOpen, acknowledgeOpen});
 })(window);

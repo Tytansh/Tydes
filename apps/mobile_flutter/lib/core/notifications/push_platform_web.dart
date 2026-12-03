@@ -18,6 +18,11 @@ extension type _PushBridge._(JSObject _) implements JSObject {
   );
   external JSPromise<JSAny?> bind(JSString generation);
   external JSPromise<JSAny?> disable();
+  external JSPromise<JSString> takePendingOpen();
+  external JSPromise<JSAny?> acknowledgeOpen(
+    JSString eventId,
+    JSString generation,
+  );
 }
 
 PushPlatform createPushPlatform() => _WebPushPlatform();
@@ -33,7 +38,7 @@ Future<_PushBridge> _ensureBridge() {
     await Future<void>.value();
     final completed = Completer<void>();
     final script = web.HTMLScriptElement()
-      ..src = '/tydes-push.js'
+      ..src = '/tydes-push.js?v=$webPushOpenVersion'
       ..async = true;
     final loaded = script.onLoad.listen((_) {
       if (!completed.isCompleted) completed.complete();
@@ -61,6 +66,46 @@ Future<_PushBridge> _ensureBridge() {
 }
 
 class _WebPushPlatform implements PushPlatform {
+  _WebPushPlatform() {
+    _wakeListener = ((web.Event _) {
+      if (web.document.visibilityState != 'hidden') {
+        unawaited(_readAndEmit());
+      }
+    }).toJS;
+    for (final event in const ['tydes-push-open', 'focus', 'pageshow']) {
+      web.window.addEventListener(event, _wakeListener);
+    }
+    web.document.addEventListener('visibilitychange', _wakeListener);
+  }
+
+  final _opened = StreamController<Map<String, String>>.broadcast();
+  late final JSFunction _wakeListener;
+  bool _disposed = false;
+  bool _reading = false;
+  bool _readAgain = false;
+
+  Future<void> _readAndEmit() async {
+    if (_disposed) return;
+    if (_reading) {
+      _readAgain = true;
+      return;
+    }
+    _reading = true;
+    try {
+      var reads = 0;
+      do {
+        reads++;
+        _readAgain = false;
+        final payload = await takeInitialNotification();
+        if (!_disposed && payload != null) _opened.add(payload);
+      } while (!_disposed && _readAgain && reads < 2);
+    } catch (_) {
+      // A wake-up cannot disrupt browsing, prompt permission or log payloads.
+    } finally {
+      _reading = false;
+    }
+  }
+
   @override
   String get name => 'web';
 
@@ -107,11 +152,42 @@ class _WebPushPlatform implements PushPlatform {
   Future<void> disable() async =>
       await (await _ensureBridge()).disable().toDart;
   @override
-  Stream<Map<String, String>> get opened => const Stream.empty();
+  Stream<Map<String, String>> get opened => _opened.stream;
   @override
   Stream<Map<String, dynamic>> get tokenChanges => const Stream.empty();
   @override
-  Future<Map<String, String>?> takeInitialNotification() async => null;
+  Future<Map<String, String>?> takeInitialNotification() async {
+    if (_disposed) return null;
+    final bridge = await _ensureBridge();
+    final raw = (await bridge.takePendingOpen().toDart).toDart;
+    if (_disposed || raw.length > 4096) return null;
+    final value = jsonDecode(raw);
+    if (value is! Map || value.values.any((value) => value is! String)) {
+      return null;
+    }
+    return Map<String, String>.from(value);
+  }
+
   @override
-  Future<void> dispose() async {}
+  Future<void> acknowledgeOpen(String eventId, String generation) async {
+    if (_disposed ||
+        !validPushIdentifier(eventId) ||
+        !validPushIdentifier(generation, minimum: 16, maximum: 128)) {
+      return;
+    }
+    await (await _ensureBridge())
+        .acknowledgeOpen(eventId.toJS, generation.toJS)
+        .toDart;
+  }
+
+  @override
+  Future<void> dispose() async {
+    if (_disposed) return;
+    _disposed = true;
+    for (final event in const ['tydes-push-open', 'focus', 'pageshow']) {
+      web.window.removeEventListener(event, _wakeListener);
+    }
+    web.document.removeEventListener('visibilitychange', _wakeListener);
+    await _opened.close();
+  }
 }
