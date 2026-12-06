@@ -2,7 +2,7 @@
 'use strict';
 const PUSH_DB = 'tydes-push-v1';
 const PUSH_STORE = 'state';
-const PUSH_VERSION = 'tydes-push-open-v3';
+const PUSH_VERSION = 'tydes-push-open-v4';
 const idValid = (value) => typeof value === 'string' && /^[A-Za-z0-9_-]{1,160}$/.test(value);
 const generationValid = (value) => typeof value === 'string' && /^[A-Za-z0-9_-]{16,128}$/.test(value);
 const socialActivities = new Set(['like', 'repost', 'event', 'follow', 'comment', 'reply']);
@@ -141,13 +141,13 @@ if (typeof self !== 'undefined' && self.addEventListener) {
         try { return new URL(client.url).origin === self.location.origin; }
         catch (_) { return false; }
       });
-      // This is only a wake-up signal, never trusted notification data. Each
-      // app reads the one pending intent and rechecks its verified account.
-      for (const client of sameOrigin) {
-        try { client.postMessage({type: 'tydes-push-open'}); } catch (_) {}
-      }
       const existing = sameOrigin[0];
       if (existing) {
+        // Wake only the window selected for this tap. Broadcasting would let
+        // another same-origin tab consume/ack the shared intent before the
+        // selected standalone window resumes. This signal carries no data;
+        // the selected app still verifies its account and persisted binding.
+        try { existing.postMessage({type: 'tydes-push-open'}); } catch (_) {}
         try { await existing.navigate(target); } catch (_) { /* Durable intent is still available on resume. */ }
         try { await existing.focus(); } catch (_) {}
       } else {

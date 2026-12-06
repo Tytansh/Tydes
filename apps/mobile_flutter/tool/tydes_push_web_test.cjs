@@ -13,7 +13,7 @@ const workerSource = fs.readFileSync(path.join(web, 'tydes-push-sw.js'), 'utf8')
 const PUBLIC_KEY = createECDH('prime256v1').generateKeys().toString('base64url');
 const GENERATION = 'generation_current_123456789';
 const OLD_GENERATION = 'generation_previous_12345678';
-const PUSH_VERSION = 'tydes-push-open-v3';
+const PUSH_VERSION = 'tydes-push-open-v4';
 
 class LocalMessageChannel {
   constructor() {
@@ -888,6 +888,81 @@ for (const navigation of ['no-op', 'rejected']) {
     assert.equal(value.data.get('binding').generation, GENERATION);
   });
 }
+
+test('only the selected tap window is woken so another tab cannot consume its intent', async () => {
+  for (const source of [testPayload(), payload(), socialPayload()]) {
+    const value = world();
+    activate(value);
+    const selected = bridge(value);
+    const nonselected = bridge(value);
+    const push = worker(value);
+    const wakes = [];
+    let nonselectedReads = 0;
+    value.windows = [{
+      url: 'https://tydes.io/#/alerts',
+      postMessage(signal) { wakes.push(signal); },
+      async navigate(url) { value.navigated.push(url); /* Safari may retain this document. */ },
+      async focus() { value.focused.push('selected'); },
+    }, {
+      url: 'https://tydes.io/#/profile',
+      postMessage() {
+        // A broadcast would start this competing consumer before the selected
+        // PWA's resume read and allow it to acknowledge the shared tap intent.
+        nonselectedReads++;
+        void nonselected.api.takePendingOpen().then(async (raw) => {
+          const open = JSON.parse(raw);
+          if (open) await nonselected.api.acknowledgeOpen(open.event_id, open.generation);
+        });
+      },
+      async navigate() { throw new Error('Nonselected window must not navigate'); },
+      async focus() { throw new Error('Nonselected window must not focus'); },
+    }];
+    await push.push(source);
+    await push.click(value.shown[0].options.data, {raw: true});
+    await tick(); await tick();
+    assert.equal(nonselectedReads, 0);
+    assert.deepEqual(JSON.parse(JSON.stringify(wakes)), [{type: 'tydes-push-open'}]);
+    assert.deepEqual(value.focused, ['selected']);
+    const open = JSON.parse(await selected.api.takePendingOpen());
+    assert.equal(open.event_id, source.data.event_id);
+    assert.equal(open.type, source.data.type);
+    await selected.api.acknowledgeOpen(open.event_id, open.generation);
+    assert.equal(await selected.api.takePendingOpen(), 'null');
+  }
+});
+
+test('an explicit tap wake reaches the hidden selected app after persistence', async () => {
+  const value = world();
+  activate(value);
+  const app = bridge(value, {userAgent: 'iPhone', installed: true});
+  const push = worker(value);
+  const wakes = [];
+  // The OS can resume the PWA before notificationclick commits. Its first
+  // resume read is empty; the explicit worker signal must not be lost merely
+  // because Safari still reports this selected document as hidden.
+  assert.equal(await app.api.takePendingOpen(), 'null');
+  app.root.document.visibilityState = 'hidden';
+  app.root.dispatchEvent = (event) => {
+    assert.ok(value.data.get('binding').pending_open, 'intent commits before the explicit wake');
+    wakes.push({type: event.type, visibility: app.root.document.visibilityState});
+  };
+  value.windows = [{
+    url: 'https://tydes.io/#/alerts',
+    postMessage(signal) {
+      app.serviceWorkerEvents.get('message')({data: signal, origin: 'https://tydes.io', source: value.registration.active});
+    },
+    async navigate() { /* A restored standalone window may ignore navigation. */ },
+    async focus() { /* Focus may not produce a later visibility event. */ },
+  }];
+  await push.push(testPayload());
+  await push.click(value.shown[0].options.data, {raw: true});
+  assert.deepEqual(wakes, [{type: 'tydes-push-open', visibility: 'hidden'}]);
+  const open = JSON.parse(await app.api.takePendingOpen());
+  assert.equal(open.type, 'push_test');
+  assert.equal(open.event_id, 'test_123');
+  assert.equal(open.generation, GENERATION);
+  assert.equal(value.data.get('binding').phase, 'active');
+});
 
 test('pending social and surf intents preserve only their typed routing IDs', async () => {
   for (const source of [socialPayload('event'), payload()]) {

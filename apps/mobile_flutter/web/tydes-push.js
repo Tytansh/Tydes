@@ -6,7 +6,7 @@
   const STORE = 'state';
   const SCRIPT = '/tydes-push-sw.js';
   const LOCK = 'tydes-push-enrollment-v1';
-  const VERSION = 'tydes-push-open-v3';
+  const VERSION = 'tydes-push-open-v4';
   const OPEN_TTL = 120000;
   const validId = (v) => typeof v === 'string' && /^[A-Za-z0-9_-]{1,160}$/.test(v);
   const validGeneration = (v) => typeof v === 'string' && /^[A-Za-z0-9_-]{16,128}$/.test(v);

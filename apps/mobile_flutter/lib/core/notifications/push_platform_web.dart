@@ -68,8 +68,11 @@ Future<_PushBridge> _ensureBridge() {
 
 class _WebPushPlatform implements PushPlatform {
   _WebPushPlatform() {
-    _wakeListener = ((web.Event _) {
-      if (web.document.visibilityState != 'hidden') {
+    _wakeListener = ((web.Event event) {
+      if (shouldReadPendingPushOpen(
+        event.type,
+        hidden: web.document.visibilityState == 'hidden',
+      )) {
         unawaited(_readAndEmit());
       }
     }).toJS;

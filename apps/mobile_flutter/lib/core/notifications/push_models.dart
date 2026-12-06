@@ -1,6 +1,11 @@
 import 'dart:convert';
 
-const webPushOpenVersion = 'tydes-push-open-v3';
+const webPushOpenVersion = 'tydes-push-open-v4';
+
+// An explicit worker tap can arrive before WebKit marks its restored window
+// visible. Passive lifecycle wakes still wait for the foreground document.
+bool shouldReadPendingPushOpen(String eventType, {required bool hidden}) =>
+    eventType == 'tydes-push-open' || !hidden;
 
 const socialPushActivities = {
   'like',

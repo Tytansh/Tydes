@@ -49,6 +49,8 @@ class _WorkerBinding implements PushPlatform {
   int restores = 0;
   int subscriptions = 0;
   int acknowledgements = 0;
+  int pendingReads = 0;
+  bool hidden = false;
   @override
   String get name => 'web';
   @override
@@ -101,8 +103,15 @@ class _WorkerBinding implements PushPlatform {
       'generation': _saved.generation,
       'stored_at': DateTime.now().millisecondsSinceEpoch.toString(),
     };
-    if (wake) events.add(pending!);
+    if (wake) wakeFromBrowser('tydes-push-open');
     return true;
+  }
+
+  void wakeFromBrowser(String eventType) {
+    if (shouldReadPendingPushOpen(eventType, hidden: hidden) &&
+        pending != null) {
+      events.add(pending!);
+    }
   }
 
   @override
@@ -110,7 +119,11 @@ class _WorkerBinding implements PushPlatform {
   @override
   Stream<Map<String, dynamic>> get tokenChanges => const Stream.empty();
   @override
-  Future<Map<String, String>?> takeInitialNotification() async => pending;
+  Future<Map<String, String>?> takeInitialNotification() async {
+    pendingReads++;
+    return pending;
+  }
+
   @override
   Future<void> acknowledgeOpen(String eventId, String generation) async {
     if (pending?['event_id'] == eventId &&
@@ -127,6 +140,8 @@ class _WorkerBinding implements PushPlatform {
 class _Repository extends SurfRepository {
   _Repository() : super(Dio(), DemoPersistence());
   bool mayRetain = true;
+  Future<void>? pendingTest;
+  int tests = 0;
   final registered = <Map<String, dynamic>>[];
   @override
   Future<bool> canRetainAccountDuringRefresh(UserProfile profile) async =>
@@ -146,6 +161,11 @@ class _Repository extends SurfRepository {
 
   @override
   Future<void> deletePushSubscription(String id) async {}
+  @override
+  Future<void> sendPushTest(String id) async {
+    tests++;
+    await pendingTest;
+  }
 }
 
 class _NoAlerts extends AlertsController {
@@ -255,6 +275,110 @@ class _AppFixture {
 }
 
 void main() {
+  testWidgets(
+    'hidden explicit tap after empty resume read closes real Send test settings while HTTP remains pending',
+    (tester) async {
+      final f = _AppFixture();
+      addTearDown(() => f.close(tester));
+      await f.show(tester);
+      await tester.tap(find.byTooltip('Profile settings'));
+      await tester.pumpAndSettle();
+      await tester.tap(
+        find.byKey(const ValueKey('push-notifications-settings')),
+      );
+      await tester.pumpAndSettle();
+      final response = Completer<void>();
+      f.repository.pendingTest = response.future;
+      await tester.tap(find.text('Send test notification'));
+      await tester.pump();
+      expect(f.controller.busy, isTrue);
+      f.worker.hidden = true;
+      tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.hidden);
+      await tester.pump();
+      tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.resumed);
+      for (var i = 0; i < 6; i++) {
+        await tester.pump(const Duration(milliseconds: 20));
+      }
+
+      // Safari can report app resume before the worker has committed the tap,
+      // then still report document.hidden when the explicit worker wake arrives.
+      // No later visible/resume event is supplied to rescue a discarded wake.
+      final previousReads = f.worker.pendingReads;
+      await f.coordinator.checkPendingOpen();
+      expect(f.worker.pendingReads, greaterThan(previousReads));
+      expect(f.worker.pending, isNull);
+      expect(find.byType(PushNotificationSettingsDialog), findsOneWidget);
+      expect(f.worker.clickSavedNotification(), isTrue);
+      for (var i = 0; i < 8; i++) {
+        await tester.pump(const Duration(milliseconds: 20));
+      }
+      expect(response.isCompleted, isFalse);
+      expect(find.byType(PushNotificationSettingsDialog), findsNothing);
+      expect(f.container.read(currentTabProvider), 3);
+      expect(find.byType(AlertsPage), findsOneWidget);
+      expect(f.worker.acknowledgements, 1);
+      expect(f.worker.pending, isNull);
+
+      response.complete();
+      await tester.pumpAndSettle();
+      f.worker.wakeFromBrowser('tydes-push-open');
+      await tester.pumpAndSettle();
+      expect(find.byType(PushNotificationSettingsDialog), findsNothing);
+      expect(f.container.read(currentTabProvider), 3);
+      expect(f.worker.acknowledgements, 1);
+      expect(f.repository.tests, 1);
+      expect(f.worker.disables, 0);
+      expect(f.worker.subscriptions, 0);
+      expect(tester.takeException(), isNull);
+    },
+  );
+
+  for (final responseBeforeTap in [false, true]) {
+    testWidgets(
+      'real Send test request ${responseBeforeTap ? 'finishes before' : 'stays in flight during'} notification tap and never reopens settings',
+      (tester) async {
+        final f = _AppFixture();
+        addTearDown(() => f.close(tester));
+        await f.show(tester);
+        await tester.tap(find.byTooltip('Profile settings'));
+        await tester.pumpAndSettle();
+        await tester.tap(
+          find.byKey(const ValueKey('push-notifications-settings')),
+        );
+        await tester.pumpAndSettle();
+        final response = Completer<void>();
+        f.repository.pendingTest = response.future;
+        await tester.tap(find.text('Send test notification'));
+        await tester.pump();
+        expect(f.repository.tests, 1);
+        expect(f.controller.busy, isTrue);
+        tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.hidden);
+        await tester.pump();
+        if (responseBeforeTap) {
+          response.complete();
+          await tester.pump();
+        }
+        tester.binding.handleAppLifecycleStateChanged(
+          AppLifecycleState.resumed,
+        );
+        expect(f.worker.clickSavedNotification(), isTrue);
+        for (var i = 0; i < 8; i++) {
+          await tester.pump(const Duration(milliseconds: 20));
+        }
+        if (!responseBeforeTap) {
+          response.complete();
+        }
+        await tester.pumpAndSettle();
+        expect(find.byType(PushNotificationSettingsDialog), findsNothing);
+        expect(f.container.read(currentTabProvider), 3);
+        expect(find.byType(AlertsPage), findsOneWidget);
+        expect(f.worker.acknowledgements, 1);
+        expect(f.repository.tests, 1);
+        expect(tester.takeException(), isNull);
+      },
+    );
+  }
+
   testWidgets(
     'cold real app keeps the saved worker binding until account resolves and tap routes',
     (tester) async {
