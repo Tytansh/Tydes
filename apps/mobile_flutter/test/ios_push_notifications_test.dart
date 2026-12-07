@@ -258,7 +258,7 @@ void main() {
           'message': 'PRIVATE MESSAGE',
         });
       }
-      for (final activity in [null, 'message', '../settings', 'LIKE']) {
+      for (final activity in [null, 'unknown_message_type', '../settings', 'LIKE']) {
         await nativeEvent('notificationOpened', {
           ...opened,
           'type': 'social_activity',
@@ -279,6 +279,7 @@ void main() {
         'follow',
         'comment',
         'reply',
+        'message',
       ]);
       expect(
         events.every(
