@@ -394,10 +394,12 @@ class SocialNotification(BaseModel):
     actor_handle: str | None = None
     actor_avatar_url: str | None = None
     actor_premium: bool = False
-    type: Literal["follow", "like", "reply", "comment", "event", "repost"]
+    type: Literal["follow", "like", "reply", "comment", "event", "repost", "message"]
     message: str
     post_id: str | None = None
     comment_id: str | None = None
+    thread_id: str | None = None
+    source_message_id: str | None = None
     preview: str | None = None
     created_at: datetime
     read_at: datetime | None = None

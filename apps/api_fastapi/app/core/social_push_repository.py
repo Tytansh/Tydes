@@ -20,7 +20,7 @@ from app.core.push_repository import SESSION_AGE
 from app.core.push_rollout import allowed_user_ids, allows_user
 
 
-ACTIVITIES = frozenset({"follow", "like", "repost", "event", "comment", "reply"})
+ACTIVITIES = frozenset({"follow", "like", "repost", "event", "comment", "reply", "message"})
 SOCIAL_EVENT_TTL = timedelta(minutes=30)
 
 
@@ -175,8 +175,22 @@ class SocialPushRepository:
         actor, recipient = source.actor_user_id, source.recipient_user_id
         if actor == recipient or source.type not in ACTIVITIES or self._blocked(connection, actor, recipient):
             return False
-        if self._user(connection, actor) is None:
+        actor_user = self._user(connection, actor)
+        if actor_user is None:
             return False
+        payload["_push_actor_handle"] = actor_user.handle
+        payload["_push_subject"] = "post"
+        if source.type == "message":
+            if os.getenv("SOCIAL_DM_PUSH_ENABLED", "false").lower() != "true":
+                return False
+            return bool(connection.execute("""SELECT 1 FROM direct_messages m
+                JOIN direct_message_participants p ON p.thread_id=m.thread_id AND p.user_id=%s
+                JOIN direct_message_participants sender ON sender.thread_id=m.thread_id AND sender.user_id=m.sender_user_id
+                WHERE m.id=%s AND m.thread_id=%s AND m.sender_user_id=%s
+                  AND p.accepted AND NOT p.declined AND NOT p.muted
+                  AND sender.accepted AND NOT sender.declined
+                  AND m.sequence>GREATEST(p.read_sequence,p.cleared_sequence)""",
+                (recipient,source.source_message_id,source.thread_id,actor)).fetchone())
         if source.type == "follow":
             return source.post_id is None and self._follows(connection, actor, recipient)
         if not source.post_id:
@@ -185,6 +199,7 @@ class SocialPushRepository:
         if row is None:
             return False
         post = SocialPost.model_validate(row["payload"])
+        payload["_push_subject"] = "event" if post.post_type in {"surf_plan", "looking_for_buddy"} else "post"
         if post.id != source.post_id or self._user(connection, post.user_id) is None:
             return False
         for viewer in {actor, recipient}:
@@ -275,7 +290,9 @@ class SocialPushRepository:
                 "installation_id": row["installation_id"], "generation": row["generation"],
                 "secret_payload": row["secret_payload"],
                 "event": {"id": "social_event_" + hashlib.sha256(event_identity.encode()).hexdigest()[:32],
-                          "recipient_user_id": user.id, "activity": source.type},
+                          "recipient_user_id": user.id, "activity": source.type,
+                          "actor_handle": payload.get("_push_actor_handle", ""),
+                          "subject": payload.get("_push_subject", "post")},
                 "ttl": max(1, int((created + SOCIAL_EVENT_TTL - now).total_seconds()))}
 
     def finish(self, claim: dict, result, snapshot: dict | None) -> None:

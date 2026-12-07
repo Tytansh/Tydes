@@ -163,7 +163,7 @@ def test_social_config_advertises_only_available_recipient_activity(runtime, mon
         monkeypatch.setattr(push, "apns_configuration", lambda: False)
     response = runtime.client.get("/api/v1/notifications/push/config", headers=runtime.first)
     assert response.status_code == 200
-    assert response.json()["social_activities"] == (sorted(push.ACTIVITIES) if failure is None else [])
+    assert response.json()["social_activities"] == (sorted(push.ACTIVITIES - {"message"}) if failure is None else [])
     assert "database" not in response.text
     assert runtime.repository.calls == []
 

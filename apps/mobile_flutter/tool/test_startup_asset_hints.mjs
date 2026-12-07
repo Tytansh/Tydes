@@ -69,7 +69,7 @@ test('post composer stays outside the initial app download', () => {
 });
 
 test('optional push settings stay deferred and its bridge is never a startup script', () => {
-  const source = 'Closed-app surf alerts are enabled for this account on this device. Private message notifications are not included in this setting.';
+  const source = 'Closed-app surf alerts are enabled for this account on this device. Message text, photos and videos are never included in notifications. Muted chats do not send notifications.';
   assert.deepEqual(verifyDeferredPushCode('app code', [{ file: 'push.part.js', source }]), ['push.part.js']);
   assert.throws(() => verifyDeferredPushCode(source, []), /initial bundle/);
   assert.throws(() => verifyDeferredPushCode('app code', []), /deferred feature chunk/);

@@ -14,7 +14,7 @@ from typing import Any
 
 from fastapi import HTTPException
 
-from app.core.models import User
+from app.core.models import User, SocialNotification
 from app.core.message_pagination import (
     InboxWindow, MessageWindow, MESSAGE_PAGE_MAX_SIZE,
     decode_inbox_cursor, decode_message_cursor, inbox_cursor, message_cursor,
@@ -576,6 +576,20 @@ class PostgresDirectMessageRepository:
                 VALUES(%s,%s,%s,%s,%s,%s,%s) RETURNING *""", (identifier, thread_id, user_id, text, client_id, shared_post_id, self.social._jsonb(attachment) if attachment is not None else None)).fetchone()
             connection.execute("UPDATE direct_message_threads SET updated_at=%s WHERE id=%s", (message["created_at"], thread_id))
             connection.execute("UPDATE direct_message_participants SET accepted=TRUE,declined=FALSE WHERE thread_id=%s AND user_id=%s", (thread_id, user_id))
+            # Commit the notification with the message. Retries return above,
+            # and cannot create duplicate activity or expose message content.
+            actor = (connection.execute("SELECT user_payload FROM auth_accounts WHERE user_payload->>'id'=%s", (user_id,)).fetchone()
+                     if os.getenv("SOCIAL_DM_PUSH_ENABLED", "false").lower() == "true" else None)
+            recipients = connection.execute("SELECT user_id FROM direct_message_participants WHERE thread_id=%s AND user_id<>%s AND accepted AND NOT declined AND NOT muted", (thread_id, user_id)).fetchall()
+            if actor:
+                author = User.model_validate(actor["user_payload"])
+                for recipient in recipients:
+                    notice = SocialNotification(id="notif_dm_" + identifier, recipient_user_id=recipient["user_id"],
+                        actor_user_id=user_id, actor_name=author.display_name, actor_handle=author.handle,
+                        type="message", message="sent you a message", thread_id=thread_id,
+                        source_message_id=identifier, created_at=message["created_at"])
+                    connection.execute("INSERT INTO social_notifications(id,recipient_user_id,actor_user_id,payload,created_at) VALUES(%s,%s,%s,%s,%s) ON CONFLICT(id) DO NOTHING",
+                        (notice.id,notice.recipient_user_id,user_id,self.social._jsonb(notice.model_dump(mode="json")),message["created_at"]))
             return {**dict(message), "created_at": _iso(message["created_at"])}
 
     def mark_read(self, thread_id: str, user_id: str, last_message_id: str) -> int:

@@ -17,8 +17,9 @@ import 'remote_push_coordinator.dart';
 RemotePushRuntime createRemotePushRuntime(
   Ref ref,
   PushPreferenceStore store,
-  VoidCallback onOpen,
-  VoidCallback onOpenSocialNotifications,
+  FutureOr<void> Function() onOpen,
+  FutureOr<void> Function() onOpenSocialNotifications,
+  FutureOr<void> Function() onOpenMessages,
 ) => RemotePushController(
   repository: ref.read(surfRepositoryProvider),
   platform: createPushPlatform(),
@@ -31,6 +32,7 @@ RemotePushRuntime createRemotePushRuntime(
       ref.read(remotePushRegisteredAccountProvider.notifier).state = account,
   onOpenAlerts: onOpen,
   onOpenSocialNotifications: onOpenSocialNotifications,
+  onOpenMessages: onOpenMessages,
 );
 
 /// Account-scoped orchestration. No token, endpoint, or encryption secret is
@@ -43,8 +45,9 @@ class RemotePushController extends ChangeNotifier implements RemotePushRuntime {
     required UserProfile? Function() currentProfile,
     required int Function() sessionRevision,
     required void Function(String?) onRegistered,
-    required VoidCallback onOpenAlerts,
-    VoidCallback? onOpenSocialNotifications,
+    required FutureOr<void> Function() onOpenAlerts,
+    FutureOr<void> Function()? onOpenSocialNotifications,
+    FutureOr<void> Function()? onOpenMessages,
     DateTime Function()? now,
   }) : _repository = repository,
        _platform = platform,
@@ -54,6 +57,7 @@ class RemotePushController extends ChangeNotifier implements RemotePushRuntime {
        _onRegistered = onRegistered,
        _onOpenAlerts = onOpenAlerts,
        _onOpenSocialNotifications = onOpenSocialNotifications,
+       _onOpenMessages = onOpenMessages,
        _now = now ?? DateTime.now {
     _openedSubscription = _platform.opened.listen(_handleOpen);
     _tokenSubscription = _platform.tokenChanges.listen(
@@ -67,8 +71,9 @@ class RemotePushController extends ChangeNotifier implements RemotePushRuntime {
   final UserProfile? Function() _currentProfile;
   final int Function() _sessionRevision;
   final void Function(String?) _onRegistered;
-  final VoidCallback _onOpenAlerts;
-  final VoidCallback? _onOpenSocialNotifications;
+  final FutureOr<void> Function() _onOpenAlerts;
+  final FutureOr<void> Function()? _onOpenSocialNotifications;
+  final FutureOr<void> Function()? _onOpenMessages;
   final DateTime Function() _now;
   late final StreamSubscription<Map<String, String>> _openedSubscription;
   late final StreamSubscription<Map<String, dynamic>> _tokenSubscription;
@@ -150,6 +155,7 @@ class RemotePushController extends ChangeNotifier implements RemotePushRuntime {
       'event': 'event joins',
       'comment': 'comments',
       'reply': 'replies',
+      'message': 'direct messages',
     };
     return labels.entries
         .where((entry) => config.socialActivities.contains(entry.key))
@@ -769,7 +775,7 @@ class RemotePushController extends ChangeNotifier implements RemotePushRuntime {
     final eventId = payload['event_id']!;
     if (!_openedEventIds.contains(eventId)) {
       try {
-        _openPayload(payload);
+        await _openPayload(payload);
       } catch (_) {
         return; // No destination/route acknowledgment: keep until retry/expiry.
       }
@@ -787,8 +793,14 @@ class RemotePushController extends ChangeNotifier implements RemotePushRuntime {
     }
   }
 
-  void _openPayload(Map<String, String> payload) {
+  Future<void> _openPayload(Map<String, String> payload) async {
     final social = payload['type'] == 'social_activity';
+    if (social && payload['activity'] == 'message') {
+      final open = _onOpenMessages;
+      if (open == null) throw StateError('Message destination unavailable');
+      await open();
+      return;
+    }
     if (social && _onOpenSocialNotifications == null) {
       throw StateError('Push destination unavailable');
     }
@@ -799,9 +811,9 @@ class RemotePushController extends ChangeNotifier implements RemotePushRuntime {
       if (navigator != null && route.isActive) navigator.removeRoute(route);
     }
     if (social) {
-      _onOpenSocialNotifications!.call();
+      await _onOpenSocialNotifications!.call();
     } else {
-      _onOpenAlerts();
+      await _onOpenAlerts();
     }
   }
 
@@ -927,8 +939,7 @@ class PushNotificationSettingsDialog extends StatelessWidget {
                 const SizedBox(height: 12),
                 Text(controller.message!),
               ],
-              if (controller.configuration?.testEnabled == true &&
-                  controller.platformStatus?.bridgeVersion != null) ...[
+              if (controller.platformStatus?.bridgeVersion != null) ...[
                 const SizedBox(height: 8),
                 Text(
                   controller.platformStatus?.workerReady == true
@@ -938,7 +949,7 @@ class PushNotificationSettingsDialog extends StatelessWidget {
               ],
               const SizedBox(height: 8),
               const Text(
-                'Private message notifications are not included in this setting.',
+                'Message text, photos and videos are never included in notifications. Muted chats do not send notifications.',
               ),
             ],
           ),

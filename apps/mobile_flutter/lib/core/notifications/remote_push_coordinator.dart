@@ -55,8 +55,9 @@ class RemotePushCoordinator {
   int _syncRevision = 0;
   bool _disposed = false;
   bool _knownOptIn = false;
-  VoidCallback? onOpenAlerts;
-  VoidCallback? onOpenSocialNotifications;
+  FutureOr<void> Function()? onOpenAlerts;
+  FutureOr<void> Function()? onOpenSocialNotifications;
+  FutureOr<void> Function()? onOpenMessages;
 
   Future<String?> _readInitialPreference() {
     Future<String?> read() {
@@ -114,14 +115,20 @@ class RemotePushCoordinator {
                 if (open == null) {
                   throw StateError('Push destination unavailable');
                 }
-                open();
+                return open();
               },
               () {
                 final open = onOpenSocialNotifications;
                 if (open == null) {
                   throw StateError('Push destination unavailable');
                 }
-                open();
+                return open();
+              },
+              () {
+                final open = onOpenMessages;
+                if (open == null)
+                  throw StateError('Push destination unavailable');
+                return open();
               },
             );
         if (_disposed) {

@@ -13,7 +13,7 @@ const workerSource = fs.readFileSync(path.join(web, 'tydes-push-sw.js'), 'utf8')
 const PUBLIC_KEY = createECDH('prime256v1').generateKeys().toString('base64url');
 const GENERATION = 'generation_current_123456789';
 const OLD_GENERATION = 'generation_previous_12345678';
-const PUSH_VERSION = 'tydes-push-open-v4';
+const PUSH_VERSION = 'tydes-push-open-v5';
 
 class LocalMessageChannel {
   constructor() {
@@ -639,10 +639,20 @@ test('all social activities show fixed private-safe copy without trusting presen
   assert.deepEqual(harness.value.logs, []);
 });
 
+test('message notification describes sender without text and opens only Messages', async () => {
+  const harness = worker();
+  activate(harness.value);
+  const source = {...socialPayload('message'), body: '@ty sent you a message.'};
+  await harness.push(source);
+  assert.equal(harness.value.shown[0].options.body, '@ty sent you a message.');
+  await harness.click(harness.value.shown[0].options.data, {raw: true});
+  assert.match(harness.value.opened[0], /#\/messages$/);
+});
+
 test('social push rejects unknown categories, IDs and inactive or stale bindings', async () => {
   const harness = worker();
   activate(harness.value);
-  for (const activity of [null, '', 'message', 'LIKE', '../settings']) {
+  for (const activity of [null, '', 'unknown_message_type', 'LIKE', '../settings']) {
     await harness.push(socialPayload(activity));
   }
   for (const change of [{user_id: null}, {event_id: '<event>'}, {installation_id: 'short'}, {generation: OLD_GENERATION}]) {

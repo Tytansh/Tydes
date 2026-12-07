@@ -81,7 +81,8 @@ class _SurfTravelAppState extends ConsumerState<SurfTravelApp>
             router.go('/');
           };
           _pushCoordinator!.onOpenSocialNotifications = () =>
-              _pushRouter.go('/notifications');
+              _openPushPage('/notifications');
+          _pushCoordinator!.onOpenMessages = () => _openPushPage('/messages');
           _sessionRevisionSubscription = ref.listenManual(
             accountSessionRevisionProvider,
             (_, _) => _syncMonitors(),
@@ -89,6 +90,16 @@ class _SurfTravelAppState extends ConsumerState<SurfTravelApp>
         }
       }
     });
+  }
+
+  Future<void> _openPushPage(String path) async {
+    final router = _pushRouter;
+    router.go(path);
+    await WidgetsBinding.instance.endOfFrame;
+    if (!mounted ||
+        router.routerDelegate.currentConfiguration.uri.path != path) {
+      throw StateError('Push destination not ready');
+    }
   }
 
   GoRouter get _pushRouter {

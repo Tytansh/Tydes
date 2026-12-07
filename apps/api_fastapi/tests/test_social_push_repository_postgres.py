@@ -80,6 +80,36 @@ def execute(env, query, values=()):
     with env.connect() as c: c.execute(query, values)
 
 
+@pytest.mark.parametrize("suppression", [None, "muted", "declined", "read", "deleted", "blocked"])
+def test_real_dm_commits_once_and_revalidates_privacy(pg_social_push, monkeypatch, suppression):
+    from app.core.direct_messages import PostgresDirectMessageRepository
+    env = pg_social_push
+    monkeypatch.setenv("SOCIAL_DM_PUSH_ENABLED", "true")
+    social = SimpleNamespace(_connect=env.connect, _jsonb=env.jsonb)
+    dm = PostgresDirectMessageRepository(social)
+    thread = dm.ensure_thread(env.actor.id, env.owner.id, True)["id"]
+    message = dm.send(thread, env.actor.id, "PRIVATE MESSAGE", "retry_key", None, 100)
+    dm.send(thread, env.actor.id, "PRIVATE MESSAGE", "retry_key", None, 100)
+    assert one(env, "SELECT COUNT(*) AS count FROM social_notifications")["count"] == 1
+    item = claim(env)
+    if suppression == "muted":
+        dm.set_muted(thread, env.owner.id, True)
+    elif suppression == "declined":
+        dm.set_request(thread, env.owner.id, None, True)
+    elif suppression == "read":
+        dm.mark_read(thread, env.owner.id, message["id"])
+    elif suppression == "deleted":
+        execute(env, "DELETE FROM direct_messages WHERE id=%s", (message["id"],))
+    elif suppression == "blocked":
+        execute(env, "INSERT INTO social_blocks VALUES(%s,%s)", (env.owner.id, env.actor.id))
+    snapshot = env.repo.delivery_snapshot(item)
+    if suppression:
+        assert snapshot is None
+    else:
+        assert snapshot["event"]["activity"] == "message"
+        assert "PRIVATE" not in str(snapshot["event"])
+
+
 def one(env, query, values=()):
     with env.connect() as c: return c.execute(query, values).fetchone()
 

@@ -197,7 +197,7 @@ def notification_payload(event: dict, registration: dict) -> dict:
             "tag": event["id"], "data": data}
 
 
-SOCIAL_PUSH_ACTIVITIES = frozenset({"like", "repost", "event", "follow", "comment", "reply"})
+SOCIAL_PUSH_ACTIVITIES = frozenset({"like", "repost", "event", "follow", "comment", "reply", "message"})
 
 
 def social_notification_payload(event: dict, registration: dict) -> dict:
@@ -211,7 +211,14 @@ def social_notification_payload(event: dict, registration: dict) -> dict:
         raise ValueError("Invalid social notification")
     if not INSTALL_ID.fullmatch(data["installation_id"]) or not INSTALL_ID.fullmatch(data["generation"]):
         raise ValueError("Invalid social notification")
-    return {"title": "TYDES activity", "body": "You have new activity in TYDES. Open Notifications to review.",
+    handle = event.get("actor_handle", "")
+    actor = "@" + handle if isinstance(handle, str) and re.fullmatch(r"[A-Za-z0-9_.]{1,30}", handle) else "Someone"
+    subject = "event" if event.get("subject") == "event" else "post"
+    action = {"like": f"liked your {subject}", "repost": f"reposted your {subject}",
+              "event": "joined your event", "follow": "started following you",
+              "comment": f"commented on your {subject}", "reply": "replied to your comment",
+              "message": "sent you a message"}[event["activity"]]
+    return {"title": "TYDES", "body": f"{actor} {action}.",
             "tag": event["id"], "data": data}
 
 

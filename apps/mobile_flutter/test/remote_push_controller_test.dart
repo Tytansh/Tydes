@@ -1092,7 +1092,7 @@ void main() {
     );
     expect(
       find.text(
-        'Private message notifications are not included in this setting.',
+        'Message text, photos and videos are never included in notifications. Muted chats do not send notifications.',
       ),
       findsOneWidget,
     );
@@ -1475,7 +1475,7 @@ void main() {
         {'user_id': 'account_b'},
         {'installation_id': 'another_installation'},
         {'generation': 'wrong_generation'},
-        {'activity': 'message'},
+        {'activity': 'unknown_message_type'},
         {'activity': ''},
         {'event_id': '../notifications'},
         {'type': 'unknown'},

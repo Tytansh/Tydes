@@ -68,6 +68,19 @@ def notification():
 
 
 @pytest.mark.parametrize("activity", sorted(push.SOCIAL_PUSH_ACTIVITIES))
+def test_social_payload_describes_actor_and_event_without_private_content(activity):
+    value = push.social_notification_payload(
+        {"id": "social_event_test_only", "recipient_user_id": "user_test_only", "activity": activity,
+         "actor_handle": "ty", "subject": "event", "preview": "PRIVATE POST"},
+        {"installation_id": "installation_test_only_123", "generation": "generation_test_only_12345"},
+    )
+    assert value["body"].startswith("@ty ")
+    if activity in {"like", "repost", "event", "comment"}:
+        assert "event" in value["body"]
+    assert "PRIVATE" not in json.dumps(value)
+
+
+@pytest.mark.parametrize("activity", sorted(push.SOCIAL_PUSH_ACTIVITIES))
 def test_social_payload_has_only_fixed_private_presentation_and_safe_identifiers(activity):
     value = push.social_notification_payload(
         {"id": "social_event_test_only", "recipient_user_id": "user_test_only", "activity": activity,
@@ -75,8 +88,10 @@ def test_social_payload_has_only_fixed_private_presentation_and_safe_identifiers
          "url": "https://unsafe.example/"},
         {"installation_id": "installation_test_only_123", "generation": "generation_test_only_12345"},
     )
+    expected_action = {"like": "liked your post", "repost": "reposted your post", "event": "joined your event",
+                       "follow": "started following you", "comment": "commented on your post", "reply": "replied to your comment", "message": "sent you a message"}[activity]
     assert value == {
-        "title": "TYDES activity", "body": "You have new activity in TYDES. Open Notifications to review.",
+        "title": "TYDES", "body": f"Someone {expected_action}.",
         "tag": "social_event_test_only",
         "data": {"type": "social_activity", "activity": activity, "user_id": "user_test_only",
                  "event_id": "social_event_test_only", "installation_id": "installation_test_only_123",
@@ -86,7 +101,7 @@ def test_social_payload_has_only_fixed_private_presentation_and_safe_identifiers
     assert "unsafe.example" not in json.dumps(value)
 
 
-@pytest.mark.parametrize("activity", ["message", "surf_alert", "admin", "LIKE", "", None, 1, [], {}])
+@pytest.mark.parametrize("activity", ["unknown_message_type", "surf_alert", "admin", "LIKE", "", None, 1, [], {}])
 def test_social_payload_rejects_unknown_activity(activity):
     with pytest.raises(ValueError, match="Invalid social notification"):
         push.social_notification_payload(

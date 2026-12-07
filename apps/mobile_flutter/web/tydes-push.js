@@ -6,7 +6,7 @@
   const STORE = 'state';
   const SCRIPT = '/tydes-push-sw.js';
   const LOCK = 'tydes-push-enrollment-v1';
-  const VERSION = 'tydes-push-open-v4';
+  const VERSION = 'tydes-push-open-v5';
   const OPEN_TTL = 120000;
   const validId = (v) => typeof v === 'string' && /^[A-Za-z0-9_-]{1,160}$/.test(v);
   const validGeneration = (v) => typeof v === 'string' && /^[A-Za-z0-9_-]{16,128}$/.test(v);
@@ -238,7 +238,7 @@
         !validId(data.user_id) || !validId(data.event_id) || !Number.isSafeInteger(data.stored_at) ||
         data.stored_at > Date.now() || Date.now() - data.stored_at > OPEN_TTL) return null;
     if (data.type === 'surf_alert' && (!validId(data.alert_id) || !validId(data.spot_id))) return null;
-    if (data.type === 'social_activity' && !['like', 'repost', 'event', 'follow', 'comment', 'reply'].includes(data.activity)) return null;
+    if (data.type === 'social_activity' && !['like', 'repost', 'event', 'follow', 'comment', 'reply', 'message'].includes(data.activity)) return null;
     return {type: data.type, user_id: data.user_id, event_id: data.event_id,
       installation_id: data.installation_id, generation: data.generation, stored_at: String(data.stored_at),
       ...(data.type === 'surf_alert' ? {alert_id: data.alert_id, spot_id: data.spot_id} : {}),

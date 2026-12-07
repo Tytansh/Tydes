@@ -2,10 +2,10 @@
 'use strict';
 const PUSH_DB = 'tydes-push-v1';
 const PUSH_STORE = 'state';
-const PUSH_VERSION = 'tydes-push-open-v4';
+const PUSH_VERSION = 'tydes-push-open-v5';
 const idValid = (value) => typeof value === 'string' && /^[A-Za-z0-9_-]{1,160}$/.test(value);
 const generationValid = (value) => typeof value === 'string' && /^[A-Za-z0-9_-]{16,128}$/.test(value);
-const socialActivities = new Set(['like', 'repost', 'event', 'follow', 'comment', 'reply']);
+const socialActivities = new Set(['like', 'repost', 'event', 'follow', 'comment', 'reply', 'message']);
 
 function pushData(value) {
   const data = value?.data;
@@ -19,17 +19,23 @@ function pushData(value) {
     ...(data.type === 'social_activity' ? {activity: data.activity} : {})};
 }
 
-function notificationOptions(data) {
+function notificationOptions(data, presentation) {
   const testing = data.type === 'push_test';
   const social = data.type === 'social_activity';
   return {
-    body: testing ? 'This is a test notification. No surf conditions were evaluated.' : social ? 'You have new activity in TYDES. Open Notifications to review.' : 'Conditions match one of your surf alerts. Open TYDES to review.',
+    body: testing ? 'This is a test notification. No surf conditions were evaluated.' : social ? socialBody(presentation) : 'Conditions match one of your surf alerts. Open TYDES to review.',
     icon: '/icons/tydes-app-192.png', badge: '/icons/tydes-app-192.png',
     tag: `tydes-${testing ? 'test' : social ? 'activity' : 'surf'}-${data.event_id}`, renotify: false,
     // Only typed identifiers accompany the notification. No provider URL,
     // actor name, post preview or message content is retained here.
     data: {...data},
   };
+}
+
+function socialBody(value) {
+  const body = value?.body;
+  return typeof body === 'string' && /^(?:@[A-Za-z0-9_.]{1,30}|Someone) (?:liked your (?:event|post)|reposted your (?:event|post)|joined your event|started following you|commented on your (?:event|post)|replied to your comment|sent you a message)\.$/.test(body)
+    ? body : 'You have new activity in TYDES. Open Notifications to review.';
 }
 
 function pushBinding(update) {
@@ -98,16 +104,17 @@ if (typeof self !== 'undefined' && self.addEventListener) {
     // promptly. Reject malformed/stale bindings instead of leaking old-account
     // activity. A browser may revoke a repeatedly silent invalid subscription;
     // the next explicit opt-in safely re-enrolls it.
-    let payload;
+    let payload, presentation;
     try {
       if (!event.data || event.data.text().length > 4096) return;
-      payload = pushData(event.data.json());
+      presentation = event.data.json();
+      payload = pushData(presentation);
     } catch (_) { return; }
     if (!payload) return;
     const binding = await pushBinding().catch(() => null);
     if (binding?.phase !== 'active' || binding.generation !== payload.generation) return;
     const title = payload.type === 'push_test' ? 'TYDES notification test' : payload.type === 'social_activity' ? 'TYDES activity' : 'TYDES surf alert';
-    await self.registration.showNotification(title, notificationOptions(payload));
+    await self.registration.showNotification(title, notificationOptions(payload, presentation));
   })()));
   self.addEventListener('notificationclick', (event) => {
     event.notification.close();
@@ -134,7 +141,7 @@ if (typeof self !== 'undefined' && self.addEventListener) {
       // It is not a user/post ID and carries no private notification content.
       const targetUrl = new URL('/', self.location.origin);
       targetUrl.searchParams.set('tydes_push_open', eventId);
-      targetUrl.hash = type === 'social_activity' ? '/notifications' : '/alerts';
+      targetUrl.hash = type === 'social_activity' ? payload.activity === 'message' ? '/messages' : '/notifications' : '/alerts';
       const target = targetUrl.href;
       const windows = await self.clients.matchAll({type: 'window', includeUncontrolled: true});
       const sameOrigin = windows.filter((client) => {

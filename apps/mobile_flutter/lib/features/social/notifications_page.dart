@@ -396,6 +396,7 @@ class _NotificationIcon extends StatelessWidget {
       _NotificationType.comment => Icons.chat_bubble_outline_rounded,
       _NotificationType.event => Icons.groups_2_rounded,
       _NotificationType.repost => Icons.autorenew_rounded,
+      _NotificationType.message => Icons.mail_outline_rounded,
     };
 
     return Container(
@@ -417,6 +418,10 @@ void _openNotificationProfile(BuildContext context, _SocialNotification item) {
 }
 
 void _openNotificationPost(BuildContext context, _SocialNotification item) {
+  if (item.type == _NotificationType.message) {
+    context.push('/messages');
+    return;
+  }
   if (item.postId != null) {
     context.push('/post/${item.postId}');
     return;
@@ -424,7 +429,7 @@ void _openNotificationPost(BuildContext context, _SocialNotification item) {
   _openNotificationProfile(context, item);
 }
 
-enum _NotificationType { follow, like, reply, comment, event, repost }
+enum _NotificationType { follow, like, reply, comment, event, repost, message }
 
 class _SocialNotification {
   const _SocialNotification({
@@ -468,6 +473,7 @@ _NotificationType _notificationTypeFromString(String type) {
     'reply' => _NotificationType.reply,
     'event' => _NotificationType.event,
     'repost' => _NotificationType.repost,
+    'message' => _NotificationType.message,
     _ => _NotificationType.comment,
   };
 }
