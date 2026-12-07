@@ -167,7 +167,9 @@ def test_each_current_activity_materializes_once_and_exposes_only_private_payloa
     assert env.repo.materialize() == 0
     value = env.repo.delivery_snapshot(item)
     assert value is not None and value["event"]["activity"] == activity
-    assert set(value["event"]) == {"id", "recipient_user_id", "activity"}
+    assert set(value["event"]) == {"id", "recipient_user_id", "activity", "actor_handle", "subject"}
+    assert value["event"]["actor_handle"] == env.actor.handle
+    assert value["event"]["subject"] == ("event" if activity == "event" else "post")
     assert "PRIVATE" not in str(value)
     env.repo.finish(item, PushResult("accepted"), value)
     assert env.repo.claim() == []

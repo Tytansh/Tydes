@@ -126,8 +126,9 @@ class RemotePushCoordinator {
               },
               () {
                 final open = onOpenMessages;
-                if (open == null)
+                if (open == null) {
                   throw StateError('Push destination unavailable');
+                }
                 return open();
               },
             );
