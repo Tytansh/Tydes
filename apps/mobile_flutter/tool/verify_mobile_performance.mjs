@@ -82,7 +82,7 @@ export function verifyDeferredComposerCode(main, chunks) {
 export function verifyDeferredPushCode(main, chunks) {
   const markers = [
     'Closed-app surf alerts are enabled for this account on this device.',
-    'Message previews and event activity are not included in this setting.',
+    'Private message notifications are not included in this setting.',
   ];
   for (const marker of markers) {
     assert(!main.includes(marker), `Push settings returned to the initial bundle: ${marker}`);
