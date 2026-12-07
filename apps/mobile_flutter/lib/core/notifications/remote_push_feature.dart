@@ -754,7 +754,19 @@ class RemotePushController extends ChangeNotifier implements RemotePushRuntime {
     }
   }
 
+  bool _openingDestination = false;
+
   Future<void> _consumePendingOpen() async {
+    if (_openingDestination) return;
+    _openingDestination = true;
+    try {
+      await _consumeOwnedPendingOpen();
+    } finally {
+      _openingDestination = false;
+    }
+  }
+
+  Future<void> _consumeOwnedPendingOpen() async {
     final pending = _pendingOpen;
     if (pending == null || _disposed || _openSuppressed) return;
     if (_now().isAfter(pending.expiresAt) ||
@@ -795,12 +807,6 @@ class RemotePushController extends ChangeNotifier implements RemotePushRuntime {
 
   Future<void> _openPayload(Map<String, String> payload) async {
     final social = payload['type'] == 'social_activity';
-    if (social && payload['activity'] == 'message') {
-      final open = _onOpenMessages;
-      if (open == null) throw StateError('Message destination unavailable');
-      await open();
-      return;
-    }
     if (social && _onOpenSocialNotifications == null) {
       throw StateError('Push destination unavailable');
     }
@@ -810,7 +816,11 @@ class RemotePushController extends ChangeNotifier implements RemotePushRuntime {
       final navigator = route.navigator;
       if (navigator != null && route.isActive) navigator.removeRoute(route);
     }
-    if (social) {
+    if (social && payload['activity'] == 'message') {
+      final open = _onOpenMessages;
+      if (open == null) throw StateError('Message destination unavailable');
+      await open();
+    } else if (social) {
       await _onOpenSocialNotifications!.call();
     } else {
       await _onOpenAlerts();
