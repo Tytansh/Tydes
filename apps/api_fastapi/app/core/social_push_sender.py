@@ -7,7 +7,7 @@ import time
 from fastapi import HTTPException
 
 from app.core.alert_scheduler import bounded_env, enabled as evaluation_enabled
-from app.core.push_rollout import allows_canary_user
+from app.core.push_rollout import allows_user
 from app.core.push_sender import PushDeliveryRun, _enforce_send_budget, _release_unsent
 from app.core.push_transport import (
     PushResult, apns_configuration, delivery_enabled, send_apns, send_web,
@@ -66,7 +66,7 @@ def run_social_push_deliveries(application_store, *, repository=None, limiter=No
         try:
             snapshot = repository.delivery_snapshot(claim)
             if (snapshot is None or not social_push_enabled() or not delivery_enabled() or not evaluation_enabled()
-                    or not allows_canary_user(snapshot["event"]["recipient_user_id"])):
+                    or not allows_user(snapshot["event"]["recipient_user_id"])):
                 repository.finish(claim, None, None)
                 result.cancelled += 1
                 continue
@@ -81,7 +81,7 @@ def run_social_push_deliveries(application_store, *, repository=None, limiter=No
                 break
             snapshot = repository.delivery_snapshot(claim)
             if (snapshot is None or not social_push_enabled() or not delivery_enabled() or not evaluation_enabled()
-                    or not allows_canary_user(snapshot["event"]["recipient_user_id"])):
+                    or not allows_user(snapshot["event"]["recipient_user_id"])):
                 repository.finish(claim, None, None)
                 result.cancelled += 1
                 continue

@@ -51,6 +51,7 @@ def runtime(monkeypatch):
     monkeypatch.setattr(push, "api_rate_limiter", limiter)
     monkeypatch.setattr(push, "delivery_enabled", lambda: True)
     monkeypatch.setattr(push, "evaluation_enabled", lambda: True)
+    monkeypatch.setattr(push, "social_push_enabled", lambda: False)
     monkeypatch.setattr(push, "web_configuration", lambda: (True, "test-only-public-key"))
     monkeypatch.setattr(push, "apns_configuration", lambda: True)
     monkeypatch.setenv("PUSH_APNS_ENVIRONMENT", "production")
@@ -96,7 +97,7 @@ def test_config_is_private_no_store_and_returns_public_material_only(runtime):
     response = runtime.client.get("/api/v1/notifications/push/config", headers=runtime.first)
     assert response.status_code == 200
     assert response.headers["cache-control"] == "private, no-store"
-    assert response.json() == {"delivery_enabled": True, "web": {"configured": True, "public_key": "test-only-public-key"}, "apns": {"configured": True}, "test_enabled": False}
+    assert response.json() == {"delivery_enabled": True, "social_activities": [], "web": {"configured": True, "public_key": "test-only-public-key"}, "apns": {"configured": True}, "test_enabled": False}
     rules = runtime.limiter.calls[-1]
     assert rules[0].key == "user_A" and rules[1].key == "testclient"
 
@@ -109,7 +110,7 @@ def test_unavailable_repository_does_not_advertise_configured_delivery(runtime, 
     monkeypatch.setattr(push, "get_push_repository", repository)
     response = runtime.client.get("/api/v1/notifications/push/config", headers=runtime.first)
     assert response.status_code == 200
-    assert response.json() == {"delivery_enabled": False, "web": {"configured": False, "public_key": None}, "apns": {"configured": False}, "test_enabled": False}
+    assert response.json() == {"delivery_enabled": False, "social_activities": [], "web": {"configured": False, "public_key": None}, "apns": {"configured": False}, "test_enabled": False}
     assert "private synthetic" not in response.text
 
 
@@ -128,7 +129,7 @@ def test_rollout_denies_configuration_and_enrollment_without_valid_scope(runtime
     response = runtime.client.get("/api/v1/notifications/push/config", headers=runtime.first)
     assert response.status_code == 200
     assert response.headers["cache-control"] == "private, no-store"
-    assert response.json() == {"delivery_enabled": False, "web": {"configured": False, "public_key": None}, "apns": {"configured": False}, "test_enabled": False}
+    assert response.json() == {"delivery_enabled": False, "social_activities": [], "web": {"configured": False, "public_key": None}, "apns": {"configured": False}, "test_enabled": False}
     assert runtime.client.put("/api/v1/notifications/push/subscriptions", headers=runtime.first, json=web_payload()).status_code == 503
     assert runtime.repository.calls == []
 
@@ -141,6 +142,30 @@ def test_canary_is_exact_server_account_id_and_other_account_cannot_enroll(runti
     assert runtime.client.get("/api/v1/notifications/push/config", headers=runtime.second).json()["delivery_enabled"] is False
     assert runtime.client.put("/api/v1/notifications/push/subscriptions", headers=runtime.second, json=web_payload()).status_code == 503
     assert [row["user_id"] for row in runtime.repository.calls] == ["user_A"]
+
+
+@pytest.mark.parametrize("failure", [None, "flag", "scope", "auth", "social", "limiter", "delivery", "evaluation", "transport"])
+def test_social_config_advertises_only_available_recipient_activity(runtime, monkeypatch, failure):
+    database = runtime.repository.database_url
+    configured_store = SimpleNamespace(postgres_auth=SimpleNamespace(database_url=database),
+                                       postgres_social=SimpleNamespace(database_url=database))
+    monkeypatch.setattr(push, "store", configured_store)
+    monkeypatch.setattr(push, "social_push_enabled", lambda: failure != "flag")
+    monkeypatch.setenv("PUSH_ROLLOUT_MODE", "canary")
+    monkeypatch.setenv("PUSH_CANARY_USER_IDS", "user_B" if failure == "scope" else "user_A")
+    if failure in {"auth", "social"}:
+        setattr(configured_store, "postgres_" + failure, SimpleNamespace(database_url="other-database"))
+    if failure == "limiter": monkeypatch.setattr(runtime.limiter, "database_url", "other-database")
+    if failure == "delivery": monkeypatch.setattr(push, "delivery_enabled", lambda: False)
+    if failure == "evaluation": monkeypatch.setattr(push, "evaluation_enabled", lambda: False)
+    if failure == "transport":
+        monkeypatch.setattr(push, "web_configuration", lambda: (False, None))
+        monkeypatch.setattr(push, "apns_configuration", lambda: False)
+    response = runtime.client.get("/api/v1/notifications/push/config", headers=runtime.first)
+    assert response.status_code == 200
+    assert response.json()["social_activities"] == (sorted(push.ACTIVITIES) if failure is None else [])
+    assert "database" not in response.text
+    assert runtime.repository.calls == []
 
 
 def test_disabling_rollout_never_prevents_owner_removing_existing_registration(runtime, monkeypatch):

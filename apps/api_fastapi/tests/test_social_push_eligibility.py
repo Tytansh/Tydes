@@ -172,6 +172,7 @@ def test_reply_requires_live_parent_owned_by_recipient(activity_sql):
 @pytest.mark.parametrize("mode,flag,identifiers", [("public", "true", "owner"), ("canary", "false", "owner"),
     ("canary", "true", ""), ("canary", "true", "owner,"), ("disabled", "true", "owner")])
 def test_social_category_scope_is_fail_closed_without_database_access(monkeypatch, mode, flag, identifiers):
+    monkeypatch.delenv("SOCIAL_PUSH_NOT_BEFORE", raising=False)
     monkeypatch.setenv("PUSH_ROLLOUT_MODE", mode)
     monkeypatch.setenv("PUSH_CANARY_USER_IDS", identifiers)
     monkeypatch.setenv("SOCIAL_PUSH_ENABLED", flag)
@@ -181,12 +182,33 @@ def test_social_category_scope_is_fail_closed_without_database_access(monkeypatc
     assert repo.materialize() == 0 and repo.claim() == [] and repo.delivery_snapshot({}) is None
 
 
+@pytest.mark.parametrize("cutoff", [None, "", "not-a-date", "2026-01-01", "2026-01-01T00:00:00", "x" * 65,
+    "0001-01-01T00:00:00+23:00"])
+def test_public_social_requires_valid_aware_activation_cutoff_without_database_access(monkeypatch, cutoff):
+    monkeypatch.setenv("PUSH_ROLLOUT_MODE", "public")
+    monkeypatch.setenv("SOCIAL_PUSH_ENABLED", "true")
+    if cutoff is None: monkeypatch.delenv("SOCIAL_PUSH_NOT_BEFORE", raising=False)
+    else: monkeypatch.setenv("SOCIAL_PUSH_NOT_BEFORE", cutoff)
+    repo = object.__new__(SocialPushRepository)
+    repo._connect = lambda: pytest.fail("must not touch database")
+    assert not social_push_enabled()
+    assert repo.materialize() == 0 and repo.claim() == [] and repo.delivery_snapshot({}) is None
+
+
+def test_future_public_activation_does_not_authorize_early_delivery(monkeypatch):
+    monkeypatch.setenv("PUSH_ROLLOUT_MODE", "public")
+    monkeypatch.setenv("SOCIAL_PUSH_ENABLED", "true")
+    monkeypatch.setenv("SOCIAL_PUSH_NOT_BEFORE", (datetime.now(timezone.utc) + timedelta(hours=1)).isoformat())
+    assert not social_push_enabled()
+
+
 @pytest.fixture
 def snapshot_source(monkeypatch):
     """Exercise the full fresh-snapshot validation without PostgreSQL or keys."""
     monkeypatch.setenv("PUSH_ROLLOUT_MODE", "canary")
     monkeypatch.setenv("PUSH_CANARY_USER_IDS", "owner")
     monkeypatch.setenv("SOCIAL_PUSH_ENABLED", "true")
+    monkeypatch.delenv("SOCIAL_PUSH_NOT_BEFORE", raising=False)
     now = datetime.now(timezone.utc)
     created = now - timedelta(seconds=30)
     user = User(id="owner", email="owner@example.com", display_name="Owner", home_region="", locale="en", email_verified=True)
@@ -207,6 +229,23 @@ def snapshot_source(monkeypatch):
     repo._connect = connect
     repo._current_activity = lambda *_args: True
     return SimpleNamespace(repo=repo, row=row, payload=payload, claim={"id": "delivery", "lease_token": "lease"})
+
+
+def test_public_social_snapshot_allows_fresh_non_canary_recipient(snapshot_source, monkeypatch):
+    env = snapshot_source
+    monkeypatch.setenv("PUSH_ROLLOUT_MODE", "public")
+    monkeypatch.setenv("PUSH_CANARY_USER_IDS", "different_operator")
+    monkeypatch.setenv("SOCIAL_PUSH_NOT_BEFORE", (env.row["source_created_at"] - timedelta(seconds=1)).isoformat())
+    assert env.repo.delivery_snapshot(env.claim)["event"]["recipient_user_id"] == "owner"
+
+
+@pytest.mark.parametrize("offset", [0, 1])
+def test_activation_cutoff_rejects_existing_or_exact_boundary_source_even_if_already_claimed(snapshot_source, monkeypatch, offset):
+    env = snapshot_source
+    monkeypatch.setenv("PUSH_ROLLOUT_MODE", "public")
+    monkeypatch.setenv("SOCIAL_PUSH_NOT_BEFORE", (env.row["source_created_at"] + timedelta(seconds=offset)).isoformat())
+    env.repo._current_activity = lambda *_args: pytest.fail("pre-activation activity must not be queried")
+    assert env.repo.delivery_snapshot(env.claim) is None
 
 
 @pytest.mark.parametrize("read_at", ["2026-12-02 13:43:28.696827+00", "not-a-date", "", False, 0, {}, []])

@@ -47,6 +47,8 @@ class _Repository extends SurfRepository {
   bool rejectRegistration = false;
   bool rejectDelete = false;
   bool testEnabled = false;
+  Object? socialActivities = const [];
+  bool apnsConfigured = true;
   bool rejectTest = false;
   int configurations = 0;
   final registrations = <Map<String, dynamic>>[];
@@ -60,8 +62,9 @@ class _Repository extends SurfRepository {
     return {
       'delivery_enabled': delivery,
       'test_enabled': testEnabled,
+      'social_activities': socialActivities,
       'web': {'configured': true, 'public_key': 'public_key'},
-      'apns': {'configured': true},
+      'apns': {'configured': apnsConfigured},
     };
   }
 
@@ -1049,6 +1052,92 @@ void main() {
       isTrue,
     );
   });
+
+  test('social configuration is bounded, allowlisted and defaults empty', () {
+    for (final value in [null, true, 'like', List.filled(33, 'like')]) {
+      expect(
+        PushConfiguration.fromJson({
+          'social_activities': value,
+        }).socialActivities,
+        isEmpty,
+      );
+    }
+    expect(
+      PushConfiguration.fromJson({
+        'social_activities': ['like', 'like', 'event', 'private-message', 12],
+      }).socialActivities,
+      {'like', 'event'},
+    );
+  });
+
+  testWidgets('settings describe real activity without changing opt-in', (
+    tester,
+  ) async {
+    final f = _Fixture();
+    addTearDown(f.dispose);
+    f.repository.socialActivities = ['like', 'repost', 'follow', 'event'];
+    await f.ready();
+    await tester.pumpWidget(
+      MaterialApp(
+        home: Scaffold(
+          body: PushNotificationSettingsDialog(controller: f.controller),
+        ),
+      ),
+    );
+    expect(
+      find.text(
+        'Activity notifications: likes, reposts, new followers, event joins.',
+      ),
+      findsOneWidget,
+    );
+    expect(
+      find.text(
+        'Private message notifications are not included in this setting.',
+      ),
+      findsOneWidget,
+    );
+    expect(
+      find.textContaining('event activity are not included'),
+      findsNothing,
+    );
+    expect(f.platform.enables, isEmpty);
+    expect(f.repository.registrations, isEmpty);
+    expect(f.repository.tests, isEmpty);
+  });
+
+  for (final unavailable in ['social', 'delivery', 'apns', 'platform']) {
+    testWidgets('settings do not advertise unavailable $unavailable activity', (
+      tester,
+    ) async {
+      final f = _Fixture();
+      addTearDown(f.dispose);
+      f.repository.socialActivities = unavailable == 'social' ? [] : ['like'];
+      if (unavailable == 'delivery') f.repository.delivery = false;
+      if (unavailable == 'apns') {
+        f.platform.name = 'apns';
+        f.repository.apnsConfigured = false;
+      }
+      if (unavailable == 'platform') {
+        f.platform.statusValue = const PushPlatformStatus(
+          supported: false,
+          permission: 'default',
+          configured: false,
+        );
+      }
+      await f.ready();
+      await tester.pumpWidget(
+        MaterialApp(
+          home: Scaffold(
+            body: PushNotificationSettingsDialog(controller: f.controller),
+          ),
+        ),
+      );
+      expect(find.textContaining('Activity notifications:'), findsNothing);
+      expect(find.textContaining('Get surf-alert and activity'), findsNothing);
+      expect(f.platform.enables, isEmpty);
+      expect(f.repository.tests, isEmpty);
+    });
+  }
 
   test(
     'a test requires confirmed web registration and server canary flag',

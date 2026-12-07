@@ -1,5 +1,6 @@
-"""Social push never escapes the canary or the existing durable budgets."""
+"""Social push needs an explicit rollout and the existing durable budgets."""
 from copy import deepcopy
+from datetime import datetime, timedelta, timezone
 from types import SimpleNamespace
 
 from fastapi import HTTPException
@@ -70,6 +71,7 @@ class Limiter:
 
 @pytest.fixture
 def runtime(monkeypatch):
+    monkeypatch.delenv("SOCIAL_PUSH_NOT_BEFORE", raising=False)
     monkeypatch.setenv("PUSH_ROLLOUT_MODE", "canary")
     monkeypatch.setenv("PUSH_CANARY_USER_IDS", "user_test_only")
     monkeypatch.setenv("SOCIAL_PUSH_ENABLED", "true")
@@ -100,11 +102,37 @@ def test_new_category_remains_default_off(runtime, monkeypatch, value):
 
 @pytest.mark.parametrize("mode,ids", [("disabled", "user_test_only"), ("public", "user_test_only"),
     ("canary", ""), ("canary", "user_test_only,")])
-def test_public_or_invalid_scope_cannot_implicitly_enable_new_push_category(runtime, monkeypatch, mode, ids):
+def test_public_without_activation_or_invalid_scope_cannot_implicitly_enable_social_push(runtime, monkeypatch, mode, ids):
     monkeypatch.setenv("PUSH_ROLLOUT_MODE", mode)
     monkeypatch.setenv("PUSH_CANARY_USER_IDS", ids)
     assert runtime.run().claimed == 0
     assert runtime.repository.materialized == 0 and runtime.calls == []
+
+
+@pytest.mark.parametrize("activity", ["like", "repost", "event", "follow", "comment", "reply"])
+def test_explicit_public_activation_uses_same_private_payload_and_budgets_for_opted_in_recipient(runtime, monkeypatch, activity):
+    monkeypatch.setenv("PUSH_ROLLOUT_MODE", "public")
+    monkeypatch.setenv("PUSH_CANARY_USER_IDS", "different_operator")
+    monkeypatch.setenv("SOCIAL_PUSH_NOT_BEFORE", (datetime.now(timezone.utc) - timedelta(seconds=1)).isoformat())
+    runtime.repository.value["event"]["activity"] = activity
+    assert runtime.run().accepted == 1
+    assert len(runtime.limiter.calls) == 1 and len(runtime.repository.snapshots) == 2
+    payload = runtime.calls[0][0][1]
+    assert payload["data"]["activity"] == activity
+    assert set(payload["data"]) == {"type", "activity", "user_id", "event_id", "installation_id", "generation"}
+
+
+@pytest.mark.parametrize("change", ["cutoff", "scope", "category"])
+def test_public_activation_rechecked_after_shared_budget_lock(runtime, monkeypatch, change):
+    monkeypatch.setenv("PUSH_ROLLOUT_MODE", "public")
+    monkeypatch.setenv("SOCIAL_PUSH_NOT_BEFORE", (datetime.now(timezone.utc) - timedelta(seconds=1)).isoformat())
+    def revoke():
+        if change == "cutoff": monkeypatch.setenv("SOCIAL_PUSH_NOT_BEFORE", "invalid")
+        elif change == "scope": monkeypatch.setenv("PUSH_ROLLOUT_MODE", "disabled")
+        else: monkeypatch.setenv("SOCIAL_PUSH_ENABLED", "false")
+    runtime.limiter.callback = revoke
+    assert runtime.run().cancelled == 1
+    assert runtime.calls == []
 
 
 @pytest.mark.parametrize("flag", ["delivery_enabled", "evaluation_enabled"])

@@ -128,6 +128,35 @@ class RemotePushController extends ChangeNotifier implements RemotePushRuntime {
       configuration?.deliveryEnabled == true &&
       configuration?.testEnabled == true;
   bool get canSendTest => testAvailable && !busy;
+  String? get socialActivityLabels {
+    final config = configuration;
+    final status = platformStatus;
+    if (config == null ||
+        !config.deliveryEnabled ||
+        config.socialActivities.isEmpty ||
+        status == null ||
+        !status.supported ||
+        !status.installed ||
+        !status.configured ||
+        !(_platform.name == 'web'
+            ? config.webConfigured
+            : config.apnsConfigured)) {
+      return null;
+    }
+    const labels = {
+      'like': 'likes',
+      'repost': 'reposts',
+      'follow': 'new followers',
+      'event': 'event joins',
+      'comment': 'comments',
+      'reply': 'replies',
+    };
+    return labels.entries
+        .where((entry) => config.socialActivities.contains(entry.key))
+        .map((entry) => entry.value)
+        .join(', ');
+  }
+
   bool get _current =>
       !_disposed &&
       _owner != null &&
@@ -870,9 +899,17 @@ class PushNotificationSettingsDialog extends StatelessWidget {
                 style: Theme.of(context).textTheme.titleMedium,
               ),
               const SizedBox(height: 12),
-              const Text(
-                'Get a notification when your saved surf-alert conditions match, even when TYDES is closed. This setting is for this account on this device.',
+              Text(
+                controller.socialActivityLabels == null
+                    ? 'Get a notification when your saved surf-alert conditions match, even when TYDES is closed. This setting is for this account on this device.'
+                    : 'Get surf-alert and activity notifications, even when TYDES is closed. This setting is for this account on this device.',
               ),
+              if (controller.socialActivityLabels != null) ...[
+                const SizedBox(height: 12),
+                Text(
+                  'Activity notifications: ${controller.socialActivityLabels}.',
+                ),
+              ],
               const SizedBox(height: 12),
               if (controller.platformStatus?.installed == false)
                 const Text(
@@ -901,7 +938,7 @@ class PushNotificationSettingsDialog extends StatelessWidget {
               ],
               const SizedBox(height: 8),
               const Text(
-                'Message previews and event activity are not included in this setting.',
+                'Private message notifications are not included in this setting.',
               ),
             ],
           ),

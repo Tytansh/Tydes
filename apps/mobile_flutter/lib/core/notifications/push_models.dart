@@ -28,23 +28,33 @@ class PushConfiguration {
     required this.webConfigured,
     required this.apnsConfigured,
     this.testEnabled = false,
+    this.socialActivities = const {},
     this.publicKey,
   });
   final bool deliveryEnabled;
   final bool webConfigured;
   final bool apnsConfigured;
   final bool testEnabled;
+  final Set<String> socialActivities;
   final String? publicKey;
 
   factory PushConfiguration.fromJson(Map<String, dynamic> value) {
     final web = value['web'];
     final apns = value['apns'];
     final key = web is Map ? web['public_key'] : null;
+    final activities = value['social_activities'];
     return PushConfiguration(
       deliveryEnabled: value['delivery_enabled'] == true,
       webConfigured: web is Map && web['configured'] == true,
       apnsConfigured: apns is Map && apns['configured'] == true,
       testEnabled: value['test_enabled'] == true,
+      socialActivities: activities is List && activities.length <= 32
+          ? Set.unmodifiable(
+              activities.whereType<String>().where(
+                socialPushActivities.contains,
+              ),
+            )
+          : const {},
       publicKey: key is String && key.length <= 200 ? key : null,
     );
   }

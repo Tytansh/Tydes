@@ -20,6 +20,7 @@ from app.core.push_transport import (
     validate_web_subscription, web_configuration,
 )
 from app.core.rate_limit import RateLimitRule, api_rate_limiter, client_rate_limit_key
+from app.core.social_push_repository import ACTIVITIES, social_push_enabled
 from app.core.store import store
 
 
@@ -98,8 +99,19 @@ def push_configuration(request: Request, response: Response, user: User = Depend
             pass
     web_ready, public = web_configuration() if available else (False, None)
     apns_ready = apns_configuration() if available else False
+    ready = bool(available and delivery_enabled() and evaluation_enabled() and (web_ready or apns_ready))
+    social_ready = False
+    if ready and social_push_enabled():
+        try:
+            database = getattr(repository, "database_url", None)
+            social_ready = bool(database and database == getattr(store.postgres_auth, "database_url", None)
+                                == getattr(store.postgres_social, "database_url", None)
+                                == getattr(api_rate_limiter, "database_url", None))
+        except Exception:
+            pass
     return {
-        "delivery_enabled": bool(available and delivery_enabled() and evaluation_enabled() and (web_ready or apns_ready)),
+        "delivery_enabled": ready,
+        "social_activities": sorted(ACTIVITIES) if social_ready else [],
         "web": {"configured": web_ready, "public_key": public if web_ready else None},
         "apns": {"configured": apns_ready},
         "test_enabled": bool(available and web_ready and test_enabled_for(user.id)

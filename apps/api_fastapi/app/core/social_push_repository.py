@@ -1,4 +1,4 @@
-"""Bounded, canary-only delivery leases for committed social activity.
+"""Bounded, explicitly scoped delivery leases for committed social activity.
 
 The existing in-app notification is the durable source, not a client request.
 Only safe identifiers leave this repository; message bodies, previews and actor
@@ -17,23 +17,48 @@ from pydantic import ValidationError
 from app.core.database import database_connection
 from app.core.models import SocialComment, SocialNotification, SocialPost, User
 from app.core.push_repository import SESSION_AGE
-from app.core.push_rollout import allowed_user_ids, allows_canary_user
+from app.core.push_rollout import allowed_user_ids, allows_user
 
 
 ACTIVITIES = frozenset({"follow", "like", "repost", "event", "comment", "reply"})
 SOCIAL_EVENT_TTL = timedelta(minutes=30)
 
 
+def _activation_cutoff() -> datetime | None:
+    raw = os.getenv("SOCIAL_PUSH_NOT_BEFORE", "").strip()
+    if not raw or len(raw) > 64:
+        return None
+    try:
+        value = datetime.fromisoformat(raw.replace("Z", "+00:00"))
+        return value.astimezone(timezone.utc) if value.tzinfo is not None else None
+    except (ValueError, OverflowError):
+        return None
+
+
 def social_push_enabled() -> bool:
-    """This milestone is intentionally not enabled by a public surf rollout."""
+    """Public opt-in needs its own flag and a durable fresh-activity boundary.
+
+    The timestamp is shared deployment configuration, never a process-start
+    clock. Restarts must not replay earlier activity or move the boundary.
+    """
     allowed = allowed_user_ids()
-    return (os.getenv("SOCIAL_PUSH_ENABLED", "false").strip().lower() == "true"
-            and allowed is not None and bool(allowed))
+    if os.getenv("SOCIAL_PUSH_ENABLED", "false").strip().lower() != "true" or allowed == frozenset():
+        return False
+    cutoff = _activation_cutoff()
+    if os.getenv("SOCIAL_PUSH_NOT_BEFORE", "").strip() or allowed is None:
+        return cutoff is not None and cutoff <= datetime.now(timezone.utc)
+    return True
 
 
-def _scope() -> list[str]:
+def _scope() -> list[str] | None:
+    if not social_push_enabled():
+        return []
     allowed = allowed_user_ids()
-    return sorted(allowed) if social_push_enabled() and allowed is not None else []
+    return sorted(allowed) if allowed is not None else None
+
+
+def _source_floor(now: datetime) -> datetime:
+    return max(now - SOCIAL_EVENT_TTL, _activation_cutoff() or now - SOCIAL_EVENT_TTL)
 
 
 def _aware(value: datetime) -> datetime:
@@ -66,8 +91,9 @@ class SocialPushRepository:
 
     def materialize(self, *, limit: int = 20) -> int:
         allowed = _scope()
-        if not allowed:
+        if allowed == []:
             return 0
+        scope = "" if allowed is None else " AND notification.recipient_user_id=ANY(%s)"
         now = datetime.now(timezone.utc)
         with self._connect() as connection:
             rows = connection.execute("""SELECT notification.id,notification.created_at,
@@ -77,17 +103,17 @@ class SocialPushRepository:
                     AND registration.updated_at<=notification.created_at
                 JOIN auth_session_tokens AS session ON session.token_hash=registration.session_hash
                     AND session.created_at>%s
-                WHERE notification.recipient_user_id=ANY(%s)
-                  AND notification.actor_user_id<>notification.recipient_user_id
+                WHERE notification.actor_user_id<>notification.recipient_user_id
                   AND notification.created_at>%s AND notification.created_at<=%s
                   AND notification.payload->>'type'=ANY(%s)
-                  AND COALESCE(notification.payload->>'read_at','')=''
+                  AND COALESCE(notification.payload->>'read_at','')=''""" + scope + """
                   AND NOT EXISTS(SELECT 1 FROM social_push_deliveries AS delivery
                     WHERE delivery.notification_id=notification.id
                       AND delivery.source_created_at=notification.created_at
                       AND delivery.registration_id=registration.id AND delivery.revision=registration.revision)
                 ORDER BY notification.created_at,notification.id,registration.id LIMIT %s""",
-                (now - SESSION_AGE, allowed, now - SOCIAL_EVENT_TTL, now, sorted(ACTIVITIES), min(max(limit, 1), 20))).fetchall()
+                (now - SESSION_AGE, _source_floor(now), now, sorted(ACTIVITIES),
+                 *(() if allowed is None else (allowed,)), min(max(limit, 1), 20))).fetchall()
             for row in rows:
                 identity = f"{row['id']}:{_aware(row['created_at']).isoformat()}:{row['registration_id']}:{row['revision']}"
                 identifier = "social_delivery_" + hashlib.sha256(identity.encode()).hexdigest()[:32]
@@ -100,8 +126,9 @@ class SocialPushRepository:
 
     def claim(self, *, limit: int = 5) -> list[dict]:
         allowed = _scope()
-        if not allowed:
+        if allowed == []:
             return []
+        scope = "" if allowed is None else " AND notification.recipient_user_id=ANY(%s)"
         now = datetime.now(timezone.utc)
         with self._connect() as connection:
             rows = connection.execute("""SELECT delivery.id FROM social_push_deliveries AS delivery
@@ -109,9 +136,10 @@ class SocialPushRepository:
                 WHERE delivery.state='pending' AND delivery.attempts<3
                   AND delivery.next_due_at<=%s
                   AND (delivery.leased_until IS NULL OR delivery.leased_until<=%s)
-                  AND notification.recipient_user_id=ANY(%s)
+                  AND delivery.source_created_at>%s AND delivery.source_created_at<=%s""" + scope + """
                 ORDER BY delivery.next_due_at,delivery.id LIMIT %s FOR UPDATE OF delivery SKIP LOCKED""",
-                (now, now, allowed, min(max(limit, 1), 5))).fetchall()
+                (now, now, _source_floor(now), now,
+                 *(() if allowed is None else (allowed,)), min(max(limit, 1), 5))).fetchall()
             result = []
             for row in rows:
                 token = secrets.token_hex(16)
@@ -211,10 +239,10 @@ class SocialPushRepository:
             if row is None:
                 return None
             created = _aware(row["source_created_at"])
-            if (created != _aware(row["source_now_created_at"]) or created < now - SOCIAL_EVENT_TTL or created > now
+            if (created != _aware(row["source_now_created_at"]) or created <= _source_floor(now) or created > now
                     or _aware(row["session_created_at"]) < now - SESSION_AGE
                     or _aware(row["updated_at"]) > created or row["revision"] != row["delivery_revision"]
-                    or row["user_id"] != row["recipient_user_id"] or not allows_canary_user(row["user_id"])):
+                    or row["user_id"] != row["recipient_user_id"] or not allows_user(row["user_id"])):
                 return None
             payload = row["source_payload"]
             # A non-null marker is already read regardless of its formatting.
@@ -240,7 +268,7 @@ class SocialPushRepository:
                 # Current actor/post/comment records are also authoritative;
                 # malformed records must suppress, not retry, the activity.
                 return None
-        if not social_push_enabled() or not allows_canary_user(user.id):
+        if not social_push_enabled() or not allows_user(user.id) or created <= _source_floor(datetime.now(timezone.utc)):
             return None
         event_identity = f"{source.id}:{created.isoformat()}"
         return {"registration_id": row["id"], "revision": row["revision"], "platform": row["platform"],

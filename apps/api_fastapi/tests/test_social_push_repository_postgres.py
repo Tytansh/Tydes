@@ -16,6 +16,7 @@ from app.core.social_push_repository import SocialPushRepository
 
 @pytest.fixture
 def pg_social_push(monkeypatch):
+    monkeypatch.delenv("SOCIAL_PUSH_NOT_BEFORE", raising=False)
     monkeypatch.setenv("PUSH_ROLLOUT_MODE", "canary")
     monkeypatch.setenv("PUSH_CANARY_USER_IDS", "usr_owner")
     monkeypatch.setenv("SOCIAL_PUSH_ENABLED", "true")
@@ -143,11 +144,44 @@ def test_each_current_activity_materializes_once_and_exposes_only_private_payloa
 
 
 @pytest.mark.parametrize("mode", ["disabled", "public", "unknown"])
-def test_new_category_never_materializes_for_public_or_disabled_rollouts(pg_social_push, monkeypatch, mode):
+def test_new_category_never_materializes_for_unactivated_public_or_disabled_rollouts(pg_social_push, monkeypatch, mode):
     env = pg_social_push
     source(env)
     monkeypatch.setenv("PUSH_ROLLOUT_MODE", mode)
     assert env.repo.materialize() == 0 and env.repo.claim() == []
+
+
+@pytest.mark.parametrize("activity", ["like", "repost", "event", "follow", "comment", "reply"])
+def test_public_activation_materializes_only_fresh_activity_for_opted_in_non_canary(pg_social_push, monkeypatch, activity):
+    env = pg_social_push
+    now = datetime.now(timezone.utc)
+    cutoff = now - timedelta(seconds=45)
+    source(env, identifier="before_activation", created_at=cutoff - timedelta(seconds=1))
+    source(env, activity, identifier="after_activation", created_at=cutoff + timedelta(seconds=1))
+    monkeypatch.setenv("PUSH_ROLLOUT_MODE", "public")
+    monkeypatch.setenv("PUSH_CANARY_USER_IDS", "different_operator")
+    monkeypatch.setenv("SOCIAL_PUSH_NOT_BEFORE", cutoff.isoformat())
+    item = claim(env)
+    value = env.repo.delivery_snapshot(item)
+    assert value is not None and value["event"]["activity"] == activity
+    assert one(env, "SELECT notification_id FROM social_push_deliveries")["notification_id"] == "after_activation"
+    env.repo.finish(item, PushResult("accepted"), value)
+    assert env.repo.materialize() == 0 and env.repo.claim() == []
+
+
+def test_public_activation_excludes_preexisting_queued_and_leased_activity(pg_social_push, monkeypatch):
+    env = pg_social_push
+    source(env)
+    leased = claim(env)
+    env.repo.release_unsent(leased)
+    execute(env, "UPDATE social_push_deliveries SET next_due_at=NOW()-INTERVAL '1 second'")
+    queued = env.repo.claim()[0]
+    monkeypatch.setenv("PUSH_ROLLOUT_MODE", "public")
+    monkeypatch.setenv("SOCIAL_PUSH_NOT_BEFORE", (datetime.now(timezone.utc) - timedelta(seconds=1)).isoformat())
+    assert env.repo.delivery_snapshot(queued) is None
+    env.repo.release_unsent(queued)
+    execute(env, "UPDATE social_push_deliveries SET next_due_at=NOW()-INTERVAL '1 second'")
+    assert env.repo.claim() == []
 
 
 def test_scope_is_filtered_before_bounded_materialization_and_claim(pg_social_push):
