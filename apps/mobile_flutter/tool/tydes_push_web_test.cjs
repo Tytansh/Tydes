@@ -742,6 +742,32 @@ test('notification tap navigates/focuses only a same-origin existing window', as
   assert.deepEqual(harness.value.opened, []);
 });
 
+test('social tap wakes the destination after navigation, never the outgoing document', async () => {
+  const value = world();
+  activate(value);
+  const push = worker(value);
+  const order = [];
+  const destination = {
+    async focus() { order.push('focus'); },
+    postMessage() { order.push('wake'); },
+  };
+  value.windows = [{
+    url: 'https://tydes.io/#/profile',
+    postMessage() { throw new Error('Outgoing document must not consume the intent'); },
+    async navigate(url) {
+      assert.match(url, /#\/notifications$/);
+      order.push('navigate');
+      return destination;
+    },
+  }];
+  const source = socialPayload();
+  await push.push(source);
+  await push.click(value.shown[0].options.data, {raw: true});
+  assert.deepEqual(order, ['navigate', 'focus', 'wake']);
+  const open = JSON.parse(await bridge(value).api.takePendingOpen());
+  assert.equal(open.event_id, source.data.event_id);
+});
+
 test('stale, pending, or missing bindings cannot navigate after notification tap', async () => {
   const harness = worker();
   activate(harness.value, OLD_GENERATION);

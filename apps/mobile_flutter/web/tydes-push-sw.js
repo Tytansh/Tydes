@@ -147,9 +147,15 @@ if (typeof self !== 'undefined' && self.addEventListener) {
         // another same-origin tab consume/ack the shared intent before the
         // selected standalone window resumes. This signal carries no data;
         // the selected app still verifies its account and persisted binding.
-        try { existing.postMessage({type: 'tydes-push-open'}); } catch (_) {}
-        try { await existing.navigate(target); } catch (_) { /* Durable intent is still available on resume. */ }
-        try { await existing.focus(); } catch (_) {}
+        // Do not acknowledge the durable intent in the outgoing document.
+        // Safari can restore that document after navigate(), undoing its route
+        // while leaving the already-consumed intent empty. Wake the destination
+        // only after navigation/focus has settled, including Safari's no-op
+        // navigation case.
+        let destination = existing;
+        try { destination = await existing.navigate(target) || existing; } catch (_) { /* Read on resume. */ }
+        try { await destination.focus(); } catch (_) {}
+        try { destination.postMessage({type: 'tydes-push-open'}); } catch (_) {}
       } else {
         try { await self.clients.openWindow(target); } catch (_) { /* A later manual open may consume the fresh intent. */ }
       }
