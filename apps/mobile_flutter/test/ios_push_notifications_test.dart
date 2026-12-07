@@ -248,6 +248,7 @@ void main() {
         'follow',
         'comment',
         'reply',
+        'message',
       ]) {
         await nativeEvent('notificationOpened', {
           ...opened,

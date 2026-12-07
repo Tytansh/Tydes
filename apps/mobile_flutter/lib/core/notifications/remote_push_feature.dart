@@ -760,7 +760,14 @@ class RemotePushController extends ChangeNotifier implements RemotePushRuntime {
     if (_openingDestination) return;
     _openingDestination = true;
     try {
-      await _consumeOwnedPendingOpen();
+      do {
+        final previous = _pendingOpen;
+        await _consumeOwnedPendingOpen();
+        // A worker wake may arrive while an earlier empty resume check yields.
+        // Drain the newer intent instead of losing that sole wake-up. Retain an
+        // unchanged failed intent for the next lifecycle check, without a loop.
+        if (identical(previous, _pendingOpen)) break;
+      } while (_pendingOpen != null);
     } finally {
       _openingDestination = false;
     }
