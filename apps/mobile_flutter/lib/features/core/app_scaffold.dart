@@ -103,110 +103,116 @@ class _AppScaffoldState extends ConsumerState<AppScaffold>
     ref.watch(socialRelationshipHydrationProvider);
     final strings = AppStrings.of(context);
 
-    return LayoutBuilder(
-      builder: (context, constraints) {
-        final desktopWeb = kIsWeb && constraints.maxWidth >= 980;
-        if (desktopWeb) {
-          final desktopPages = <Widget>[
-            const HomePage(),
-            mainMap,
-            const TripsPage(),
-            const AlertsPage(),
-            const SettingsPage(),
-          ];
-          return Scaffold(
-            body: Row(
-              children: [
-                _DesktopNavigation(
-                  selectedIndex: tab,
-                  unreadInboxCount: unreadInboxCount,
-                  strings: strings,
-                  onDestinationSelected: (index) =>
-                      ref.read(currentTabProvider.notifier).state = index,
-                ),
-                const VerticalDivider(width: 1, thickness: 1),
-                Expanded(
-                  child: SafeArea(
-                    left: false,
-                    child: RetainedTabStack(
-                      key: ValueKey(profile.id),
-                      index: tab,
-                      children: desktopPages,
+    return PhoneScrollChromeScope(
+      child: LayoutBuilder(
+        builder: (context, constraints) {
+          final desktopWeb = kIsWeb && constraints.maxWidth >= 980;
+          if (desktopWeb) {
+            final desktopPages = <Widget>[
+              const HomePage(),
+              mainMap,
+              const TripsPage(),
+              const AlertsPage(),
+              const SettingsPage(),
+            ];
+            return Scaffold(
+              body: Row(
+                children: [
+                  _DesktopNavigation(
+                    selectedIndex: tab,
+                    unreadInboxCount: unreadInboxCount,
+                    strings: strings,
+                    onDestinationSelected: (index) =>
+                        ref.read(currentTabProvider.notifier).state = index,
+                  ),
+                  const VerticalDivider(width: 1, thickness: 1),
+                  Expanded(
+                    child: SafeArea(
+                      left: false,
+                      child: RetainedTabStack(
+                        key: ValueKey(profile.id),
+                        index: tab,
+                        children: desktopPages,
+                      ),
                     ),
                   ),
-                ),
-              ],
-            ),
-          );
-        }
+                ],
+              ),
+            );
+          }
 
-        final phone = constraints.maxWidth < 600;
-        final floatingFeed = phone && tab == 0;
-        final enlargedLabels = MediaQuery.textScalerOf(context).scale(12) > 12;
-        // Very narrow phones can wrap enlarged labels onto multiple lines.
-        final phoneNavigationHeight =
-            constraints.maxWidth < 360 && enlargedLabels ? 104.0 : 80.0;
-        final navigation = NavigationBar(
-          // Leave room for both the indicator and the full label, including
-          // larger accessibility text. SafeArea adds the home inset separately.
-          height: phone ? phoneNavigationHeight : null,
-          backgroundColor: phone ? Colors.transparent : null,
-          surfaceTintColor: phone ? Colors.transparent : null,
-          elevation: phone ? 0 : null,
-          indicatorColor: phone
-              ? Theme.of(context).colorScheme.primary.withValues(alpha: 0.18)
-              : null,
-          selectedIndex: tab,
-          onDestinationSelected: (index) =>
-              ref.read(currentTabProvider.notifier).state = index,
-          destinations: [
-            NavigationDestination(
-              icon: const Icon(Icons.home_outlined),
-              label: strings.home,
-            ),
-            NavigationDestination(
-              icon: const Icon(Icons.waves_outlined),
-              label: strings.spots,
-            ),
-            NavigationDestination(
-              icon: const Icon(Icons.luggage_outlined),
-              label: strings.trips,
-            ),
-            NavigationDestination(
-              icon: const Icon(Icons.notifications_active_outlined),
-              label: strings.alerts,
-            ),
-            NavigationDestination(
-              icon: InboxUnreadBadge(
-                count: unreadInboxCount,
-                child: const Icon(Icons.person_outline),
+          final phone = constraints.maxWidth < 600;
+          final floatingFeed = phone && tab == 0;
+          final enlargedLabels =
+              MediaQuery.textScalerOf(context).scale(12) > 12;
+          // Very narrow phones can wrap enlarged labels onto multiple lines.
+          final phoneNavigationHeight =
+              constraints.maxWidth < 360 && enlargedLabels ? 104.0 : 80.0;
+          final navigation = NavigationBar(
+            // Leave room for both the indicator and the full label, including
+            // larger accessibility text. SafeArea adds the home inset separately.
+            height: phone ? phoneNavigationHeight : null,
+            backgroundColor: phone ? Colors.transparent : null,
+            surfaceTintColor: phone ? Colors.transparent : null,
+            elevation: phone ? 0 : null,
+            indicatorColor: phone
+                ? Theme.of(context).colorScheme.primary.withValues(alpha: 0.18)
+                : null,
+            selectedIndex: tab,
+            onDestinationSelected: (index) =>
+                ref.read(currentTabProvider.notifier).state = index,
+            destinations: [
+              NavigationDestination(
+                icon: const Icon(Icons.home_outlined),
+                label: strings.home,
               ),
-              selectedIcon: InboxUnreadBadge(
-                count: unreadInboxCount,
-                child: const Icon(Icons.person),
+              NavigationDestination(
+                icon: const Icon(Icons.waves_outlined),
+                label: strings.spots,
               ),
-              label: strings.profile,
+              NavigationDestination(
+                icon: const Icon(Icons.luggage_outlined),
+                label: strings.trips,
+              ),
+              NavigationDestination(
+                icon: const Icon(Icons.notifications_active_outlined),
+                label: strings.alerts,
+              ),
+              NavigationDestination(
+                icon: InboxUnreadBadge(
+                  count: unreadInboxCount,
+                  child: const Icon(Icons.person_outline),
+                ),
+                selectedIcon: InboxUnreadBadge(
+                  count: unreadInboxCount,
+                  child: const Icon(Icons.person),
+                ),
+                label: strings.profile,
+              ),
+            ],
+          );
+          return Scaffold(
+            extendBody: floatingFeed,
+            body: SafeArea(
+              bottom: !floatingFeed,
+              child: RetainedTabStack(
+                key: ValueKey(profile.id),
+                index: tab,
+                children: [
+                  for (var index = 0; index < pages.length; index++)
+                    if (index == 1 && mapFocus != null)
+                      mainMap
+                    else
+                      pages[index],
+                ],
+              ),
             ),
-          ],
-        );
-        return Scaffold(
-          extendBody: floatingFeed,
-          body: SafeArea(
-            bottom: !floatingFeed,
-            child: RetainedTabStack(
-              key: ValueKey(profile.id),
-              index: tab,
-              children: [
-                for (var index = 0; index < pages.length; index++)
-                  if (index == 1 && mapFocus != null) mainMap else pages[index],
-              ],
-            ),
-          ),
-          bottomNavigationBar: phone
-              ? PhoneFrostedChrome(topBorder: true, child: navigation)
-              : navigation,
-        );
-      },
+            bottomNavigationBar: phone
+                ? PhoneFrostedChrome(topBorder: true, child: navigation)
+                : navigation,
+          );
+        },
+      ),
     );
   }
 }

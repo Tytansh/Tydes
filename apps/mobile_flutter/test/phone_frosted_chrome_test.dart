@@ -103,6 +103,39 @@ Finder get _scrollable => find
 Finder get _tints => find.byKey(const ValueKey('phone-frosted-chrome-tint'));
 
 void main() {
+  testWidgets('moving feed keeps translucent tint without live backdrop blur', (
+    tester,
+  ) async {
+    final controller = ScrollController();
+    await tester.pumpWidget(
+      MaterialApp(
+        home: PhoneScrollChromeScope(
+          child: Scaffold(
+            appBar: AppBar(
+              flexibleSpace: const PhoneFrostedChrome(child: SizedBox.expand()),
+            ),
+            body: ListView(
+              controller: controller,
+              children: const [SizedBox(height: 3000)],
+            ),
+          ),
+        ),
+      ),
+    );
+    expect(find.byType(BackdropFilter), findsOneWidget);
+    final gesture = await tester.startGesture(
+      tester.getCenter(find.byType(ListView)),
+    );
+    await gesture.moveBy(const Offset(0, -100));
+    await tester.pump();
+    expect(find.byType(BackdropFilter), findsNothing);
+    expect(_tints, findsOneWidget);
+    await gesture.up();
+    await tester.pumpAndSettle();
+    expect(find.byType(BackdropFilter), findsOneWidget);
+    await tester.pumpWidget(const SizedBox.shrink());
+    controller.dispose();
+  });
   for (final brightness in Brightness.values) {
     testWidgets('phone glass stays clipped and readable in $brightness', (
       tester,

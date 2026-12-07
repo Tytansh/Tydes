@@ -65,6 +65,34 @@ def _headers(name):
     return {"Authorization": f"Bearer {name}"}
 
 
+def test_inbox_activity_is_latest_message_not_event_date_and_private(room):
+    latest = datetime(2030, 1, 2, 10, tzinfo=timezone.utc)
+    room.store.event_chat_messages = [
+        EventChatMessage(id="older", post_id=room.post.id, user_id=room.users["host"].id,
+                         author_name="Host", text="Old", created_at=latest - timedelta(days=1)),
+        EventChatMessage(id="newer", post_id=room.post.id, user_id=room.users["guest"].id,
+                         author_name="Guest", text="New", created_at=latest),
+    ]
+    response = room.client.get("/api/v1/social/event-chats", headers=_headers("guest"))
+    assert response.status_code == 200
+    assert datetime.fromisoformat(response.json()[0]["chat_last_message_at"].replace("Z", "+00:00")) == latest
+    assert response.headers["cache-control"] == "private, no-store"
+    assert room.client.get("/api/v1/social/event-chats", headers=_headers("outsider")).json() == []
+    assert "chat_last_message_at" not in room.post.model_dump()
+
+
+def test_postgres_inbox_activity_batches_only_requested_rooms():
+    connection = LocalSqlConnection()
+    connection.execute("CREATE TABLE social_event_messages (post_id TEXT, created_at TEXT)")
+    for post_id, created_at in [("one", "2030-01-01"), ("one", "2030-01-03"), ("other", "2030-01-04")]:
+        connection.execute("INSERT INTO social_event_messages VALUES (%s,%s)", (post_id, created_at))
+    repository = object.__new__(PostgresSocialRepository)
+    repository._connect = lambda: connection
+    assert repository.event_chat_activity([]) == {}
+    assert repository.event_chat_activity(["one", "empty"]) == {"one": "2030-01-03"}
+    connection.db.close()
+
+
 def _path(room, suffix="settings"):
     return f"/api/v1/social/posts/{room.post.id}/chat/{suffix}"
 

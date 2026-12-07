@@ -842,6 +842,7 @@ class SocialPostModel {
     this.rsvpCount = 0,
     this.chatMuted = false,
     this.chatLeft = false,
+    this.chatLastMessageAt,
   });
 
   final String id;
@@ -864,6 +865,7 @@ class SocialPostModel {
   // Private event-inbox metadata, absent from ordinary/public post responses.
   final bool chatMuted;
   final bool chatLeft;
+  final String? chatLastMessageAt;
 
   factory SocialPostModel.fromJson(
     Map<String, dynamic> json,
@@ -892,6 +894,7 @@ class SocialPostModel {
     rsvpCount: json['rsvp_count'] as int? ?? 0,
     chatMuted: json['chat_muted'] as bool? ?? false,
     chatLeft: json['chat_left'] as bool? ?? false,
+    chatLastMessageAt: json['chat_last_message_at'] as String?,
   );
 }
 

@@ -20,7 +20,7 @@ import '../../core/widgets/media_image_strategy.dart';
 import '../../core/widgets/media_image_dimensions.dart';
 import '../../core/widgets/phone_frosted_chrome.dart';
 import 'direct_messages_page.dart';
-import 'event_chat_page.dart';
+import 'event_chat_entry.dart';
 import 'post_media_zoom.dart';
 import 'post_media_viewer.dart';
 import 'post_composer_feature_page.dart';
@@ -3179,6 +3179,49 @@ class _AutoplayVideoPlayerState extends ConsumerState<AutoplayVideoPlayer>
   bool _loopLimitReached = false;
   int _loadGeneration = 0;
   Size _lastReportedSize = Size.zero;
+  VideoPlayerController? _silencedController;
+  Timer? _recoveryTimer;
+  Timer? _stallTimer;
+  Timer? _initializationTimer;
+  int _recoveryAttempts = 0;
+  bool _retryableFailure = false;
+  int _stalledChecks = 0;
+  Duration _recoveryPosition = Duration.zero;
+
+  void _scheduleRecovery() {
+    if (!_retryableFailure ||
+        _recoveryTimer != null ||
+        _recoveryAttempts >= 3 ||
+        !_active ||
+        !_isNearViewport()) {
+      return;
+    }
+    _recoveryTimer = Timer(Duration(seconds: 2 << _recoveryAttempts), () {
+      _recoveryTimer = null;
+      if (!mounted || _disposing || !_active || !_isNearViewport()) return;
+      _recoveryAttempts++;
+      unawaited(_loadVideo());
+    });
+  }
+
+  void _watchForStall(VideoPlayerController controller, int generation) {
+    _stallTimer?.cancel();
+    _stalledChecks = 0;
+    _recoveryPosition = Duration.zero;
+    _stallTimer = Timer.periodic(const Duration(seconds: 5), (_) {
+      if (!_isCurrent(controller, generation)) {
+        _stallTimer?.cancel();
+        return;
+      }
+      final position = controller.value.position;
+      if (!_shouldPlay || position != _recoveryPosition) {
+        _stalledChecks = 0;
+        _recoveryPosition = position;
+      } else if (++_stalledChecks >= 3) {
+        _handlePlaybackError(controller, initializationFailed: true);
+      }
+    });
+  }
 
   void _reportNaturalSize() {
     if (widget.onNaturalSize == null) return;
@@ -3210,6 +3253,12 @@ class _AutoplayVideoPlayerState extends ConsumerState<AutoplayVideoPlayer>
         oldWidget.url != widget.url ||
         oldWidget.fallbackUrl != widget.fallbackUrl;
     if (sourceChanged) {
+      _recoveryTimer?.cancel();
+      _recoveryTimer = null;
+      _stallTimer?.cancel();
+      _recoveryAttempts = 0;
+      _retryableFailure = false;
+      _initializationTimer?.cancel();
       _loadGeneration++;
       final previous = _controller;
       _controller = null;
@@ -3294,6 +3343,9 @@ class _AutoplayVideoPlayerState extends ConsumerState<AutoplayVideoPlayer>
   @override
   void dispose() {
     _disposing = true;
+    _recoveryTimer?.cancel();
+    _stallTimer?.cancel();
+    _initializationTimer?.cancel();
     _loadGeneration++;
     _playbackRevision++;
     WidgetsBinding.instance.removeObserver(this);
@@ -3321,8 +3373,12 @@ class _AutoplayVideoPlayerState extends ConsumerState<AutoplayVideoPlayer>
   @override
   void didChangeMetrics() => _scheduleVisibilityCheck();
 
-  void _silence(VideoPlayerController? controller) {
+  void _silence(VideoPlayerController? controller, {bool force = false}) {
     if (controller == null) return;
+    // Scrolling checks run every frame. Send one pause/mute per transition,
+    // not two platform operations per frame for every off-screen player.
+    if (!force && identical(_silencedController, controller)) return;
+    _silencedController = controller;
     // Do not trust isPlaying while an asynchronous play command is in flight.
     unawaited(controller.setVolume(0).catchError((Object _) {}));
     unawaited(controller.pause().catchError((Object _) {}));
@@ -3369,8 +3425,10 @@ class _AutoplayVideoPlayerState extends ConsumerState<AutoplayVideoPlayer>
     return (media: media, viewport: viewport, preloadViewport: preloadViewport);
   }
 
-  double? _visibleFraction() {
-    final geometry = _visibilityGeometry();
+  double? _visibleFraction([
+    ({Rect media, Rect viewport, Rect preloadViewport})? snapshot,
+  ]) {
+    final geometry = snapshot ?? _visibilityGeometry();
     if (geometry == null) return null;
     if (geometry.media.isEmpty || geometry.viewport.isEmpty) return 0;
     final visible = geometry.media.intersect(geometry.viewport);
@@ -3383,8 +3441,10 @@ class _AutoplayVideoPlayerState extends ConsumerState<AutoplayVideoPlayer>
   bool _isMostlyVisible() =>
       (_visibleFraction() ?? 0.0) >= _videoPlayVisibilityThreshold;
 
-  bool _isNearViewport() {
-    final geometry = _visibilityGeometry();
+  bool _isNearViewport([
+    ({Rect media, Rect viewport, Rect preloadViewport})? snapshot,
+  ]) {
+    final geometry = snapshot ?? _visibilityGeometry();
     if (geometry == null || geometry.preloadViewport.isEmpty) return false;
     final viewport = geometry.preloadViewport;
     return geometry.media.overlaps(
@@ -3409,10 +3469,18 @@ class _AutoplayVideoPlayerState extends ConsumerState<AutoplayVideoPlayer>
 
   void _syncPlaybackToVisibility() {
     if (!mounted || _disposing) return;
-    final mostlyVisible = _isMostlyVisible();
-    final shouldPreload = _active && (mostlyVisible || _isNearViewport());
+    final geometry = _active ? _visibilityGeometry() : null;
+    final mostlyVisible =
+        _active &&
+        (_visibleFraction(geometry) ?? 0) >= _videoPlayVisibilityThreshold;
+    final shouldPreload =
+        _active && (mostlyVisible || _isNearViewport(geometry));
     final controller = _controller;
-    if (!_shouldPlay) {
+    if (_videoFailed && shouldPreload) _scheduleRecovery();
+    if (!_active ||
+        widget.awaitingNaturalSize ||
+        _userPaused ||
+        !mostlyVisible) {
       _playbackRevision++;
       _silence(controller);
     }
@@ -3434,13 +3502,17 @@ class _AutoplayVideoPlayerState extends ConsumerState<AutoplayVideoPlayer>
     if (!_playbackSyncRunning) unawaited(_reconcilePlayback());
   }
 
-  bool get _shouldPlay => socialVideoShouldPlay(
-    // Metadata may finish before the carousel applies its final dimensions.
-    // Do not start (or unmute) against the compact loading row's geometry.
-    active: _active && !widget.awaitingNaturalSize,
-    userPaused: _userPaused,
-    mostlyVisible: _isMostlyVisible(),
-  );
+  bool get _shouldPlay =>
+      _active &&
+      !widget.awaitingNaturalSize &&
+      !_userPaused &&
+      socialVideoShouldPlay(
+        // Metadata may finish before the carousel applies its final dimensions.
+        // Do not start (or unmute) against the compact loading row's geometry.
+        active: _active && !widget.awaitingNaturalSize,
+        userPaused: _userPaused,
+        mostlyVisible: _isMostlyVisible(),
+      );
 
   bool get _wantsSound =>
       ref.read(videoSoundEnabledProvider) &&
@@ -3475,11 +3547,12 @@ class _AutoplayVideoPlayerState extends ConsumerState<AutoplayVideoPlayer>
             _silence(controller);
             continue;
           }
+          _silencedController = null;
           await controller.play();
           if (!_isCurrent(controller, generation) ||
               revision != _playbackRevision ||
               !_shouldPlay) {
-            _silence(controller);
+            _silence(controller, force: true);
             continue;
           }
           _hasStartedPlayback = true;
@@ -3557,6 +3630,9 @@ class _AutoplayVideoPlayerState extends ConsumerState<AutoplayVideoPlayer>
     }
     _playbackRevision++;
     _loadGeneration++;
+    _stallTimer?.cancel();
+    _initializationTimer?.cancel();
+    _retryableFailure = !policyError && !retryFallback;
     _controller = null;
     controller.removeListener(_handleVideoProgress);
     _silence(controller);
@@ -3568,6 +3644,7 @@ class _AutoplayVideoPlayerState extends ConsumerState<AutoplayVideoPlayer>
       _videoFailed = !retryMuted && !retryFallback;
     });
     if (retryMuted || retryFallback) _scheduleVisibilityCheck();
+    if (!policyError && !retryFallback) _scheduleRecovery();
   }
 
   Widget _fittedVideo(VideoPlayerController controller) {
@@ -3591,6 +3668,9 @@ class _AutoplayVideoPlayerState extends ConsumerState<AutoplayVideoPlayer>
 
   Future<void> _loadVideo() async {
     if (_loadRequested || _initializing) return;
+    _recoveryTimer?.cancel();
+    _recoveryTimer = null;
+    _retryableFailure = false;
     final generation = ++_loadGeneration;
     setState(() {
       _loadRequested = true;
@@ -3610,10 +3690,21 @@ class _AutoplayVideoPlayerState extends ConsumerState<AutoplayVideoPlayer>
       if (!_isCurrent(controller, generation)) return;
       await controller.setLooping(true);
       if (!_isCurrent(controller, generation)) return;
-      await controller.initialize();
+      final timeout = Timer(const Duration(seconds: 20), () {
+        if (_isCurrent(controller, generation)) {
+          _handlePlaybackError(controller, initializationFailed: true);
+        }
+      });
+      _initializationTimer = timeout;
+      try {
+        await controller.initialize();
+      } finally {
+        timeout.cancel();
+      }
       if (!_isCurrent(controller, generation)) return;
       _reportNaturalSize();
       controller.addListener(_handleVideoProgress);
+      _watchForStall(controller, generation);
       setState(() => _initializing = false);
       _syncPlaybackToVisibility();
     } catch (error) {
@@ -3694,6 +3785,7 @@ class _AutoplayVideoPlayerState extends ConsumerState<AutoplayVideoPlayer>
         if (readyController == null) {
           if (!_active || !_isMostlyVisible()) return;
           _policyRetryAttempted = false;
+          _recoveryAttempts = 0;
           _loadVideo();
           return;
         }
@@ -3711,6 +3803,7 @@ class _AutoplayVideoPlayerState extends ConsumerState<AutoplayVideoPlayer>
           if (_active && _isMostlyVisible()) {
             _soundGestureAuthorized = soundEnabled;
             _soundNeedsGesture = false;
+            _silencedController = null;
             readyController.setVolume(soundEnabled ? 1.0 : 0.0);
             unawaited(
               readyController.play().catchError((Object _) {
@@ -3791,6 +3884,7 @@ class _AutoplayVideoPlayerState extends ConsumerState<AutoplayVideoPlayer>
                     // recognizes the user's request to hear this element.
                     readyController!.setVolume(enable ? 1.0 : 0.0);
                     if (enable && !_userPaused) {
+                      _silencedController = null;
                       unawaited(
                         readyController.play().catchError((Object _) {
                           _handlePlaybackError(readyController);

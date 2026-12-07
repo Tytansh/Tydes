@@ -15,7 +15,7 @@ import '../features/home/home_page.dart';
 import '../features/paywall/paywall_page.dart';
 import '../features/settings/settings_page.dart';
 import '../features/social/direct_messages_page.dart';
-import '../features/social/event_chat_page.dart';
+import '../features/social/event_chat_feature_page.dart';
 import '../features/social/notifications_page.dart';
 import '../features/social/public_profile_page.dart';
 import '../features/social/social_profile.dart';

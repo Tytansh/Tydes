@@ -243,9 +243,11 @@ def list_event_chats(
     response.headers["Cache-Control"] = "private, no-store"
     posts = store.list_event_chat_posts(limit=limit)
     preferences = store.event_chat_preferences_for_posts([post.id for post in posts])
+    activity = store.event_chat_activity_for_posts([post.id for post in posts])
     return [{**post.model_dump(mode="json"),
              "chat_muted": preferences.get(post.id, {}).get("muted", False),
-             "chat_left": False} for post in posts]
+             "chat_left": False,
+             "chat_last_message_at": activity.get(post.id)} for post in posts]
 
 
 @router.get("/relationships")

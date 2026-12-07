@@ -11,6 +11,7 @@ import 'package:url_launcher/url_launcher.dart';
 import '../../core/network/api_error_message.dart';
 import '../../core/network/api_models.dart';
 import '../../core/network/surf_repository.dart';
+import '../../core/widgets/remembered_expansion_tile.dart';
 import '../home/home_page.dart';
 import '../social/social_profile.dart';
 import 'free_premium_spot_card.dart';
@@ -1635,6 +1636,7 @@ class _CountryLocationSection extends StatelessWidget {
     return Card(
       clipBehavior: Clip.antiAlias,
       child: ExpansionTile(
+        key: PageStorageKey('location-country-$country'),
         initiallyExpanded: selectedCountry == country,
         title: Text(country),
         subtitle: Text('${spots.length} breaks'),
@@ -1715,6 +1717,7 @@ class _RegionLocationSection extends StatelessWidget {
           borderRadius: BorderRadius.circular(16),
         ),
         child: ExpansionTile(
+          key: PageStorageKey('location-region-$country-$region'),
           initiallyExpanded:
               selectedCountry == country && selectedRegion == region,
           title: Text(region),
@@ -1799,6 +1802,7 @@ class _AreaLocationSection extends StatelessWidget {
           borderRadius: BorderRadius.circular(14),
         ),
         child: ExpansionTile(
+          key: PageStorageKey('location-area-$country-$region-$area'),
           initiallyExpanded:
               selectedCountry == country &&
               selectedRegion == region &&
@@ -1918,7 +1922,7 @@ class _SpotLocationTile extends StatelessWidget {
   }
 }
 
-class _ResultGroupCard extends StatefulWidget {
+class _ResultGroupCard extends StatelessWidget {
   const _ResultGroupCard({
     required this.title,
     required this.subtitle,
@@ -1930,31 +1934,23 @@ class _ResultGroupCard extends StatefulWidget {
   final List<Widget> Function() childrenBuilder;
 
   @override
-  State<_ResultGroupCard> createState() => _ResultGroupCardState();
-}
-
-class _ResultGroupCardState extends State<_ResultGroupCard> {
-  bool _isExpanded = false;
-
-  @override
   Widget build(BuildContext context) {
     return Padding(
       padding: const EdgeInsets.fromLTRB(16, 0, 16, 10),
       child: Card(
         clipBehavior: Clip.antiAlias,
-        child: ExpansionTile(
-          onExpansionChanged: (value) => setState(() => _isExpanded = value),
-          title: Text(widget.title),
-          subtitle: Text(widget.subtitle),
-          childrenPadding: const EdgeInsets.only(bottom: 6),
-          children: _isExpanded ? widget.childrenBuilder() : const [],
+        child: RememberedExpansionTile(
+          key: PageStorageKey('map-results-$title'),
+          title: Text(title),
+          subtitle: Text(subtitle),
+          childrenBuilder: childrenBuilder,
         ),
       ),
     );
   }
 }
 
-class _NestedResultGroupCard extends StatefulWidget {
+class _NestedResultGroupCard extends StatelessWidget {
   const _NestedResultGroupCard({
     required this.title,
     required this.subtitle,
@@ -1964,13 +1960,6 @@ class _NestedResultGroupCard extends StatefulWidget {
   final String title;
   final String subtitle;
   final List<Widget> Function() childrenBuilder;
-
-  @override
-  State<_NestedResultGroupCard> createState() => _NestedResultGroupCardState();
-}
-
-class _NestedResultGroupCardState extends State<_NestedResultGroupCard> {
-  bool _isExpanded = false;
 
   @override
   Widget build(BuildContext context) {
@@ -1983,12 +1972,11 @@ class _NestedResultGroupCardState extends State<_NestedResultGroupCard> {
               : const Color(0xFFF6F3ED),
           borderRadius: BorderRadius.circular(16),
         ),
-        child: ExpansionTile(
-          onExpansionChanged: (value) => setState(() => _isExpanded = value),
-          title: Text(widget.title),
-          subtitle: Text(widget.subtitle),
-          childrenPadding: const EdgeInsets.only(bottom: 6),
-          children: _isExpanded ? widget.childrenBuilder() : const [],
+        child: RememberedExpansionTile(
+          key: PageStorageKey('map-nested-results-$title'),
+          title: Text(title),
+          subtitle: Text(subtitle),
+          childrenBuilder: childrenBuilder,
         ),
       ),
     );

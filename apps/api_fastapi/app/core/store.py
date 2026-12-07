@@ -2196,6 +2196,20 @@ class DemoStore:
         ]
         return posts[:limit]
 
+    def event_chat_activity_for_posts(self, post_ids: list[str]) -> dict[str, datetime]:
+        # Only use the already-authorized inbox IDs, in one batch, not N reads.
+        if self.postgres_social is not None:
+            return self.postgres_social.event_chat_activity(post_ids)
+        wanted = set(post_ids)
+        activity = {}
+        with self._state_lock:
+            for message in self.event_chat_messages:
+                if message.post_id in wanted:
+                    previous = activity.get(message.post_id)
+                    if previous is None or message.created_at > previous:
+                        activity[message.post_id] = message.created_at
+        return activity
+
     def event_chat_preferences_for_posts(self, post_ids: list[str]) -> dict[str, dict[str, bool]]:
         """One account-scoped batch for the inbox; never changes stored posts."""
         if self.postgres_social is not None:

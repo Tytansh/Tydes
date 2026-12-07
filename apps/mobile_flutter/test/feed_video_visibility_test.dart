@@ -339,6 +339,81 @@ void main() {
     expect(tester.takeException(), isNull);
   });
 
+  testWidgets(
+    'transient failure recovers automatically without opening a post',
+    (tester) async {
+      await _mountFeed(tester, platform, scrollController: ScrollController());
+      platform.failSource(0);
+      await _flushPlayback(tester);
+      expect(platform.sources, hasLength(1));
+      await tester.pump(const Duration(seconds: 2));
+      await _flushPlayback(tester);
+      expect(platform.sources, hasLength(2));
+      expect(platform.playing, {1});
+    },
+  );
+
+  testWidgets('stalled visible playback is recreated after a bounded wait', (
+    tester,
+  ) async {
+    await _mountFeed(tester, platform, scrollController: ScrollController());
+    await tester.pump(const Duration(seconds: 15));
+    await _flushPlayback(tester);
+    await tester.pump(const Duration(seconds: 2));
+    await _flushPlayback(tester);
+    expect(platform.sources, hasLength(2));
+    expect(platform.playing, {1});
+  });
+
+  testWidgets('offscreen scrolling does not spam pause and volume commands', (
+    tester,
+  ) async {
+    final scroll = ScrollController();
+    await _mountFeed(tester, platform, scrollController: scroll);
+    scroll.jumpTo(520);
+    await _flushPlayback(tester);
+    final before = platform.calls.length;
+    for (var index = 0; index < 20; index++) {
+      scroll.jumpTo(521 + index.toDouble());
+      await _flushPlayback(tester);
+    }
+    expect(platform.calls.length - before, 0);
+    expect(platform.playing, isEmpty);
+  });
+
+  testWidgets('recovery waits while offscreen and resumes when visible', (
+    tester,
+  ) async {
+    final scroll = ScrollController();
+    await _mountFeed(tester, platform, scrollController: scroll);
+    platform.failSource(0);
+    await _flushPlayback(tester);
+    scroll.jumpTo(520);
+    await _flushPlayback(tester);
+    await tester.pump(const Duration(seconds: 3));
+    await _flushPlayback(tester);
+    expect(platform.sources, hasLength(1));
+    scroll.jumpTo(0);
+    await _flushPlayback(tester);
+    await tester.pump(const Duration(seconds: 2));
+    await _flushPlayback(tester);
+    expect(platform.sources, hasLength(2));
+  });
+
+  testWidgets('network recovery is capped instead of downloading forever', (
+    tester,
+  ) async {
+    await _mountFeed(tester, platform, scrollController: ScrollController());
+    for (var attempt = 0; attempt < 4; attempt++) {
+      platform.failSource(attempt);
+      await _flushPlayback(tester);
+      await tester.pump(Duration(seconds: 2 << attempt));
+      await _flushPlayback(tester);
+    }
+    expect(platform.sources, hasLength(4));
+    expect(platform.playing, isEmpty);
+  });
+
   testWidgets('HLS initialization failure tries the supplied MP4 once', (
     tester,
   ) async {

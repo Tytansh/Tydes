@@ -20,6 +20,7 @@ Map<String, dynamic> _message(
   String text, {
   String author = 'Surf Guest',
   String? avatar,
+  String createdAt = '2030-01-01T09:00:00Z',
   Map<String, dynamic>? attachment,
 }) => {
   'id': id,
@@ -29,7 +30,7 @@ Map<String, dynamic> _message(
   'author_handle': 'surfguest',
   'author_avatar_url': avatar,
   'text': text,
-  'created_at': '2030-01-01T09:00:00Z',
+  'created_at': createdAt,
   'client_message_id': 'client-$id',
   'attachment': ?attachment,
 };
@@ -120,6 +121,27 @@ class _Fixture {
 }
 
 void main() {
+  testWidgets('event chat shows local day separators and message times', (
+    tester,
+  ) async {
+    final fixture = _Fixture();
+    fixture.rows = [
+      _message('first', 'First'),
+      _message('second', 'Second', createdAt: '2030-01-02T09:00:00Z'),
+    ];
+    await fixture.mount(tester);
+    final context = tester.element(find.byType(EventChatPage));
+    final strings = MaterialLocalizations.of(context);
+    for (final value in ['2030-01-01T09:00:00Z', '2030-01-02T09:00:00Z']) {
+      final date = DateTime.parse(value).toLocal();
+      expect(find.text(strings.formatMediumDate(date)), findsOneWidget);
+      expect(
+        find.text(strings.formatTimeOfDay(TimeOfDay.fromDateTime(date))),
+        findsNWidgets(2),
+      );
+    }
+    await fixture.close(tester);
+  });
   testWidgets(
     'identical five-second event poll preserves mounted message widget',
     (tester) async {

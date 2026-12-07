@@ -3,7 +3,6 @@ import 'package:dio/dio.dart';
 
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
-import 'package:go_router/go_router.dart';
 
 import '../../core/network/api_models.dart';
 import '../../core/network/surf_repository.dart';
@@ -11,45 +10,7 @@ import '../home/home_page.dart' show meProvider;
 import 'direct_message_api.dart';
 import 'chat_media_widgets.dart';
 import 'event_chat_controls.dart';
-
-final eventChatAttendeesProvider = FutureProvider.autoDispose
-    .family<List<EventAttendeeModel>, String>((ref, postId) {
-      ref.watch(socialRefreshKeyProvider);
-      return ref.watch(surfRepositoryProvider).fetchEventAttendees(postId);
-    });
-
-Future<void> showEventChatJoinPrompt(
-  BuildContext context, {
-  required String postId,
-  String? eventTitle,
-}) async {
-  final title = eventTitle?.trim();
-  final openChat = await showDialog<bool>(
-    context: context,
-    builder: (dialogContext) => AlertDialog(
-      title: const Text('Join the event group chat?'),
-      content: Text(
-        title == null || title.isEmpty
-            ? 'Chat with everyone going, plan the meetup, and share updates.'
-            : 'Chat with everyone going to “$title”, plan the meetup, and share updates.',
-      ),
-      actions: [
-        TextButton(
-          onPressed: () => Navigator.of(dialogContext).pop(false),
-          child: const Text('Maybe later'),
-        ),
-        FilledButton.icon(
-          onPressed: () => Navigator.of(dialogContext).pop(true),
-          icon: const Icon(Icons.forum_outlined),
-          label: const Text('Join group chat'),
-        ),
-      ],
-    ),
-  );
-  if (openChat == true && context.mounted) {
-    context.push('/event/$postId/chat');
-  }
-}
+export 'event_chat_entry.dart';
 
 class EventChatPage extends ConsumerStatefulWidget {
   const EventChatPage({super.key, required this.postId});
@@ -192,6 +153,7 @@ class _EventChatPageState extends ConsumerState<EventChatPage>
         _error = null;
         _loading = false;
       });
+      if (!initial) ref.read(eventChatInboxRevisionProvider.notifier).state++;
       if (initial) _scrollToBottom();
     } catch (error) {
       if (_eventChatLeftError(error)) {
@@ -263,6 +225,7 @@ class _EventChatPageState extends ConsumerState<EventChatPage>
         _error = null;
       });
       _sendKeys.remove(fingerprint);
+      ref.read(eventChatInboxRevisionProvider.notifier).state++;
       _scrollToBottom();
     } catch (error) {
       if (_eventChatLeftError(error)) await _handleServerLeft();
@@ -404,11 +367,47 @@ class _EventChatPageState extends ConsumerState<EventChatPage>
                           controller: _scrollController,
                           padding: const EdgeInsets.fromLTRB(16, 18, 16, 12),
                           itemCount: _messages.length,
-                          itemBuilder: (context, index) => _MessageBubble(
-                            message: _messages[index],
-                            mine: _messages[index].userId == _viewerId,
-                            viewerId: _viewerId!,
-                          ),
+                          itemBuilder: (context, index) {
+                            final message = _messages[index];
+                            final date = DateTime.tryParse(
+                              message.createdAt,
+                            )?.toLocal();
+                            final previous = index == 0
+                                ? null
+                                : DateTime.tryParse(
+                                    _messages[index - 1].createdAt,
+                                  )?.toLocal();
+                            final newDay =
+                                date != null &&
+                                (previous == null ||
+                                    date.year != previous.year ||
+                                    date.month != previous.month ||
+                                    date.day != previous.day);
+                            return Column(
+                              key: ValueKey(message.id),
+                              children: [
+                                if (newDay)
+                                  Padding(
+                                    padding: const EdgeInsets.symmetric(
+                                      vertical: 12,
+                                    ),
+                                    child: Text(
+                                      MaterialLocalizations.of(
+                                        context,
+                                      ).formatMediumDate(date),
+                                      style: Theme.of(
+                                        context,
+                                      ).textTheme.labelMedium,
+                                    ),
+                                  ),
+                                _MessageBubble(
+                                  message: message,
+                                  mine: message.userId == _viewerId,
+                                  viewerId: _viewerId!,
+                                ),
+                              ],
+                            );
+                          },
                         ),
                 ),
                 if (_viewerId != null)
@@ -529,6 +528,25 @@ class _MessageBubble extends StatelessWidget {
                       ? (dark ? scheme.onPrimary : Colors.white)
                       : (dark ? scheme.onSurface : const Color(0xFF202725)),
                   height: 1.3,
+                ),
+              ),
+            if (DateTime.tryParse(message.createdAt) case final date?)
+              Padding(
+                padding: const EdgeInsets.only(top: 5),
+                child: Text(
+                  MaterialLocalizations.of(context).formatTimeOfDay(
+                    TimeOfDay.fromDateTime(date.toLocal()),
+                    alwaysUse24HourFormat: MediaQuery.alwaysUse24HourFormatOf(
+                      context,
+                    ),
+                  ),
+                  style: theme.textTheme.labelSmall?.copyWith(
+                    color: mine
+                        ? (dark ? scheme.onPrimary : Colors.white).withValues(
+                            alpha: 0.75,
+                          )
+                        : scheme.onSurfaceVariant,
+                  ),
                 ),
               ),
           ],

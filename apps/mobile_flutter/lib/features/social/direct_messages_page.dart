@@ -124,7 +124,10 @@ final joinedEventChatsProvider =
           .where((post) => !post.chatLeft)
           .map(JoinedEventChatSummary.fromPost)
           .toList();
-      chats.sort((a, b) => a.sortDate.compareTo(b.sortDate));
+      chats.sort((a, b) {
+        final byActivity = b.sortDate.compareTo(a.sortDate);
+        return byActivity != 0 ? byActivity : a.postId.compareTo(b.postId);
+      });
       return chats;
     });
 
@@ -136,6 +139,7 @@ class JoinedEventChatSummary {
     required this.meetupDate,
     required this.sortDate,
     this.muted = false,
+    this.lastMessageAt,
   });
 
   final String postId;
@@ -144,16 +148,18 @@ class JoinedEventChatSummary {
   final String? meetupDate;
   final DateTime sortDate;
   final bool muted;
+  final String? lastMessageAt;
 
   factory JoinedEventChatSummary.fromPost(SocialPostModel post) {
     final title = post.body.trim();
-    final parsedDate = DateTime.tryParse(post.meetupDate ?? '');
+    final activity = DateTime.tryParse(post.chatLastMessageAt ?? '');
     return JoinedEventChatSummary(
       postId: post.id,
       title: title.isEmpty ? 'Event group chat' : title,
       hostName: post.authorName,
       meetupDate: post.meetupDate,
-      sortDate: parsedDate ?? DateTime(9999),
+      sortDate: activity ?? DateTime.tryParse(post.createdAt) ?? DateTime(1970),
+      lastMessageAt: post.chatLastMessageAt,
       muted: post.chatMuted,
     );
   }
@@ -1205,6 +1211,11 @@ class _EventChatThreadTile extends ConsumerWidget {
               ),
             ),
             const SizedBox(width: 10),
+            if (chat.lastMessageAt != null)
+              Text(
+                _messageTime(chat.lastMessageAt),
+                style: theme.textTheme.labelSmall,
+              ),
             Icon(
               Icons.chevron_right,
               color: theme.colorScheme.onSurfaceVariant,

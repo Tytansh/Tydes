@@ -426,6 +426,17 @@ class PostgresSocialRepository:
             ).fetchall()
         return [SocialPost.model_validate(_payload_dict(row["payload"])) for row in rows]
 
+    def event_chat_activity(self, post_ids: list[str]) -> dict[str, datetime]:
+        if not post_ids:
+            return {}
+        placeholders = ", ".join("%s" for _ in post_ids)
+        with self._connect() as connection:
+            rows = connection.execute(
+                f"SELECT post_id, MAX(created_at) AS last_message_at FROM social_event_messages "
+                f"WHERE post_id IN ({placeholders}) GROUP BY post_id", tuple(post_ids),
+            ).fetchall()
+        return {row["post_id"]: row["last_message_at"] for row in rows}
+
     def event_chat_preferences(self, user_id: str, post_ids: list[str]) -> dict[str, dict[str, bool]]:
         if not post_ids:
             return {}

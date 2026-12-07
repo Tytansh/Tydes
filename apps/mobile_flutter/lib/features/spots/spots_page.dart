@@ -783,6 +783,7 @@ class _CountrySection extends StatelessWidget {
     return Card(
       clipBehavior: Clip.antiAlias,
       child: ExpansionTile(
+        key: PageStorageKey('spots-country-$country'),
         tilePadding: const EdgeInsets.symmetric(horizontal: 18, vertical: 4),
         childrenPadding: const EdgeInsets.fromLTRB(12, 0, 12, 12),
         title: Text(country, style: Theme.of(context).textTheme.titleMedium),
@@ -883,6 +884,7 @@ class _RegionSection extends StatelessWidget {
           borderRadius: BorderRadius.circular(18),
         ),
         child: ExpansionTile(
+          key: PageStorageKey('spots-region-${spots.first.country}-$region'),
           tilePadding: const EdgeInsets.symmetric(horizontal: 16),
           childrenPadding: const EdgeInsets.fromLTRB(10, 0, 10, 10),
           title: Text(region),
@@ -977,6 +979,7 @@ class _BaliRegionSection extends StatelessWidget {
           borderRadius: BorderRadius.circular(18),
         ),
         child: ExpansionTile(
+          key: const PageStorageKey('spots-region-Indonesia-Bali'),
           tilePadding: const EdgeInsets.symmetric(horizontal: 16),
           childrenPadding: const EdgeInsets.fromLTRB(10, 0, 10, 10),
           title: const Text('Bali'),
@@ -1029,6 +1032,9 @@ class _AreaSection extends StatelessWidget {
         borderRadius: BorderRadius.circular(16),
       ),
       child: ExpansionTile(
+        key: PageStorageKey(
+          'spots-area-${spots.first.country}-${spots.first.region}-$label',
+        ),
         tilePadding: const EdgeInsets.symmetric(horizontal: 16),
         childrenPadding: const EdgeInsets.fromLTRB(10, 0, 10, 10),
         title: Text(label),
