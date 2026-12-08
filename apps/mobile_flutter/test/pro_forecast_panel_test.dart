@@ -167,7 +167,7 @@ Rect _panelRect(WidgetTester tester, String heading) => tester.getRect(
 
 void main() {
   for (final size in [const Size(390, 844), const Size(1440, 1000)]) {
-    testWidgets('full-width tide outlook follows forecast desk at $size', (
+    testWidgets('original graph order keeps tide below swell breakdown at $size', (
       tester,
     ) async {
       await _show(tester, _forecast(), size: size);
@@ -181,12 +181,12 @@ void main() {
 
       expect(tide.left, closeTo(desk.left, .01));
       expect(tide.width, closeTo(desk.width, .01));
-      expect(tide.top, closeTo(desk.bottom + 14, .01));
-      expect(waves.top, closeTo(tide.bottom + 14, .01));
-      expect(wind.top, greaterThanOrEqualTo(tide.bottom + 14));
+      expect(waves.top, closeTo(desk.bottom + 14, .01));
+      expect(wind.top, greaterThanOrEqualTo(desk.bottom + 14));
       expect(breakdown.top, greaterThan(waves.bottom));
       expect(breakdown.top, greaterThan(wind.bottom));
-      expect(data.top, greaterThan(breakdown.bottom));
+      expect(tide.top, closeTo(breakdown.bottom + 14, .01));
+      expect(data.top, closeTo(tide.bottom + 14, .01));
       expect(tester.takeException(), isNull);
     });
   }
