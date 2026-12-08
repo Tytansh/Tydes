@@ -16,6 +16,7 @@ import time
 from app.core import alert_policy
 from app.core.models import Alert
 from app.core.push_rollout import allowed_user_ids, allows_user
+from app.core.alert_worker_config import AlertWorkerConfig, bounded_env, evaluation_operation_reservation
 
 logger = logging.getLogger(__name__)
 EVALUATION_FIELDS = frozenset({"status", "status_reason", "last_evaluated_at", "last_triggered_at", "next_check_at"})
@@ -28,13 +29,6 @@ def alert_configuration(alert: Alert) -> str:
 
 def enabled() -> bool:
     return os.getenv("ALERT_EVALUATION_ENABLED", "false").strip().lower() == "true"
-
-
-def bounded_env(name: str, default: int, minimum: int, maximum: int) -> int:
-    try:
-        return min(max(int(os.getenv(name, str(default))), minimum), maximum)
-    except ValueError:
-        return default
 
 
 @dataclass(frozen=True)
@@ -52,6 +46,8 @@ class EvaluationRun:
     completed: int = 0
     skipped: int = 0
     failed: int = 0
+    deferred_provider_budget: int = 0
+    deferred_deadline: int = 0
 
 
 def run_alert_evaluations(store, *, force: bool = False, monotonic=time.monotonic) -> EvaluationRun:
@@ -61,11 +57,12 @@ def run_alert_evaluations(store, *, force: bool = False, monotonic=time.monotoni
     # never silently impersonate durable background notification delivery.
     if not (force or enabled()) or repository is None or allowed_user_ids() == frozenset():
         return result
-    budget = bounded_env("ALERT_EVALUATION_MAX_PROVIDER_OPERATIONS", 8, 1, 16)
-    deadline = monotonic() + bounded_env("ALERT_EVALUATION_RUN_SECONDS", 30, 5, 120)
+    config = AlertWorkerConfig.from_env()
+    budget = config.provider_operations
+    deadline = monotonic() + config.run_seconds
     repository.seed_alert_jobs(limit=100)
     claims = repository.claim_due_alerts(
-        limit=bounded_env("ALERT_EVALUATION_BATCH_SIZE", 3, 1, 5), lease_seconds=180,
+        limit=config.batch_size, lease_seconds=180,
     )
     result.claimed = len(claims)
     spot_ids = {spot.id for spot in store.spots}
@@ -78,6 +75,7 @@ def run_alert_evaluations(store, *, force: bool = False, monotonic=time.monotoni
             if monotonic() >= deadline:
                 repository.release_alert_claim(claim, retry_after=timedelta(minutes=5))
                 result.skipped += 1
+                result.deferred_deadline += 1
                 continue
             with store._alert_scope(claim.user_id) as (alerts, user):
                 if not user.email_verified or user.banned:
@@ -94,10 +92,12 @@ def run_alert_evaluations(store, *, force: bool = False, monotonic=time.monotoni
             # Each provider can need two endpoint calls (marine + weather, or
             # station + tides), each with one retry. Count all four attempts
             # even when an existing shared cache will satisfy the operation.
-            cost = 4 * (int(snapshot.wave_enabled or snapshot.wind_enabled) + int(snapshot.tide_enabled))
+            cost = evaluation_operation_reservation(forecast=snapshot.wave_enabled or snapshot.wind_enabled,
+                                                    tide=snapshot.tide_enabled)
             if cost > budget:
                 repository.release_alert_claim(claim, retry_after=timedelta(minutes=5))
                 result.skipped += 1
+                result.deferred_provider_budget += 1
                 continue
             budget -= cost
             candidate = snapshot.model_copy(deep=True)
@@ -126,4 +126,9 @@ def run_alert_evaluations(store, *, force: bool = False, monotonic=time.monotoni
                 # An expired lease is reclaimable; no fake successful delivery.
                 logger.error("Could not release scheduled alert claim")
     repository.prune_alert_outbox(limit=100)
+    if result.claimed:
+        logger.info("Alert evaluation run: claimed=%d evaluated=%d completed=%d skipped=%d failed=%d "
+                    "provider_budget_deferred=%d deadline_deferred=%d",
+                    result.claimed, result.evaluated, result.completed, result.skipped, result.failed,
+                    result.deferred_provider_budget, result.deferred_deadline)
     return result

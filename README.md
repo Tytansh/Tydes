@@ -51,6 +51,16 @@ about provider-account billing. Configurable bounded controls are
 `ALERT_EVALUATION_BATCH_SIZE`, `ALERT_EVALUATION_MAX_PROVIDER_OPERATIONS`,
 `ALERT_EVALUATION_RUN_SECONDS` and `ALERT_EVALUATION_INTERVAL_SECONDS`.
 
+The claim batch is **not** achieved evaluation throughput: a forecast or tide
+check reserves four attempts and a combined check reserves eight, even on a
+shared-cache hit. Defaults therefore allow at most two single-provider or one
+combined evaluation/run. Assess a planned population without network, database
+or push access using `python tool/assess_alert_capacity.py --alerts 1000` from
+`apps/api_fastapi`. This optimistic single-worker model is not a live load test.
+Worker logs report aggregate completed/failed counts and separate provider-budget
+and deadline deferrals; they never include recipient IDs or message content.
+See the outstanding operational checks in `docs/launch-checklist.md`.
+
 Legacy schedules bootstrap in persisted 100-row batches. Leases expire after
 three minutes; no database locks are held while fetching forecasts. Pending
 unprocessed outbox entries are capped at 100 per recipient and become eligible for cleanup

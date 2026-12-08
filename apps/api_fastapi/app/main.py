@@ -20,6 +20,7 @@ from app.core.media_cleanup import run_media_cleanup
 from app.core.social_media_geometry_backfill import backfill_recent_media_geometry
 from app.core.store import store
 from app.core.alert_scheduler import bounded_env as alert_bounded_env, enabled as alert_evaluation_enabled, run_alert_evaluations
+from app.core.alert_worker_config import AlertWorkerConfig
 from app.core.push_sender import run_push_deliveries
 from app.core.social_push_sender import run_social_push_deliveries
 from app.core.push_transport import delivery_enabled as push_delivery_enabled
@@ -135,7 +136,7 @@ async def _alert_evaluation_loop() -> None:
                 raise
             except Exception:
                 logger.exception("Scheduled alert worker failed")
-        await asyncio.sleep(alert_bounded_env("ALERT_EVALUATION_INTERVAL_SECONDS", 60, 60, 3600))
+        await asyncio.sleep(AlertWorkerConfig.from_env().interval_seconds)
 
 
 async def _push_delivery_loop() -> None:

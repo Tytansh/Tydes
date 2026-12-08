@@ -342,7 +342,22 @@ def test_elapsed_budget_stops_starting_provider_work_and_releases_claims(schedul
     ticks = iter([0, 31, 32, 33])
     result = run_alert_evaluations(subject, force=True, monotonic=lambda: next(ticks))
     assert result.claimed == 3 and result.skipped == 3 and result.evaluated == 0
+    assert result.deferred_deadline == 3 and result.deferred_provider_budget == 0
     assert subject.calls == [] and all(row["lease_token"] is None for row in database.jobs.values())
+
+
+def test_budget_diagnostics_do_not_log_private_account_or_alert_data(scheduler, caplog):
+    subject, database, _ = scheduler
+    user = account(subject, premium=True)
+    database.accounts[user.id] = user.model_dump(mode="json")
+    database.alerts = {f"private-alert-{index}": alert(subject, f"private-alert-{index}").model_dump(mode="json")
+                       for index in range(3)}
+    with caplog.at_level("INFO", logger="app.core.alert_scheduler"):
+        result = run_alert_evaluations(subject, force=True)
+    assert result.evaluated == 2 and result.deferred_provider_budget == 1
+    assert result.deferred_deadline == 0
+    assert "provider_budget_deferred=1" in caplog.text
+    assert subject.user.id not in caplog.text and "private-alert" not in caplog.text
 
 
 def test_outbox_failure_rolls_back_episode_and_keeps_lease_retryable(scheduler):

@@ -2,6 +2,74 @@
 
 Use this as the working launch list before TestFlight and App Store review.
 
+## Code-audit follow-up — working status
+
+Recovered from the original comprehensive audit and checked against the shipped
+changes. A checked implementation is not proof of physical-device or operational
+readiness. Keep notification-tap routing parked as requested; it is not fixed.
+
+### Implemented and regression-tested
+
+- [x] Reject conflicting account creation before issuing a session; revoke old
+  sessions on password reset; prevent stale profile writes overwriting bans or
+  billing updates (`postgres_auth.py`, auth write-integrity tests).
+- [x] Account-scoped cached posts and drafts; confirmed server-side blocking and
+  favorites; native session tokens in secure platform storage.
+- [x] Protected media reservations/reconciliation and cleanup, with provider
+  resource creation behind quota checks; pinned backend security updates.
+- [x] Dedicated paginated profile/event/DM queries; ongoing multi-day events.
+- [x] Database pooling, fail-closed persistent limits and CI test/dependency gates.
+- [x] Server-side current-hour alert evaluation and durable gated push delivery.
+  Home Screen Web Push has user-confirmed receipt; descriptive social activity
+  and accepted/unmuted DM push are implemented. This is not native APNs proof.
+
+### Still open, in priority order
+
+- [ ] **Alert capacity:** default single-worker evaluation limits do not sustain
+  1,000 active forecast/tide alerts at their intended recheck cadence. The offline
+  tool below confirms the limit without contacting providers or sending push.
+  Live backlog measurement, a bounded shared-snapshot design and a real isolated
+  PostgreSQL/provider-latency load test are still needed. Do not call this solved
+  or raise spending limits to make the check pass.
+- [ ] **Physical iPhone:** sustained frame timing, long-feed playback/recovery,
+  uploads, account changes and cold starts on both installed web and signed
+  native builds. Simulator/debug results are not release-device FPS evidence.
+- [ ] **Native APNs:** Apple capability/provisioning, server-only connection,
+  signed entitlement inspection, real-device arrival and account-switch tests.
+- [ ] **Event group-chat remote push:** membership/left/mute/read rules and
+  delivery verification. DM push does not imply event-chat push is complete.
+- [ ] **Recovery:** verify production backup policy and retention, then restore
+  a backup into an isolated destination and record integrity/recovery results.
+  No production restore or customer-data export is authorized by this list.
+- [ ] **Billing/review:** genuine App Store sandbox purchase/restore/lifecycle
+  and cross-device checks; recheck RevenueCat sandbox access restrictions.
+- [ ] **Maintainability:** extract tightly scoped responsibilities from the
+  large store/social modules; reduce reliance on demo/global state incrementally,
+  preserving existing authorization and transactional boundaries.
+
+### Reproduce the capacity assessment safely
+
+From `apps/api_fastapi`, run:
+
+```bash
+.venv/bin/python tool/assess_alert_capacity.py --alerts 1000
+.venv/bin/python -m pytest tests/test_alert_capacity.py tests/test_alert_scheduler.py -q
+```
+
+This is an optimistic **offline single-worker capacity model**, not a production
+load benchmark or a live configuration read. With default settings it permits
+at most 120 forecast-only or tide-only evaluations/hour, or 60 combined
+evaluations/hour. A thousand forecast-only alerts need 250/hour at their current
+four-hour cadence; tide alerts need 1,000/hour at their hourly cadence. Actual
+execution, failures and mixed queues make throughput lower, not higher. Shared
+cache hits still consume the existing conservative reservation. Push delivery
+limits and provider pricing are separate and are not modeled by this tool.
+
+Worker diagnostics now distinguish provider-budget deferrals from run-deadline
+deferrals using aggregate counts only, with no account IDs, locations, tokens or
+notification content. Existing limits, rollout gates and provider behavior stay
+unchanged.
+
 ## Already in place
 
 - Production API domain: `https://api.tydes.io/api/v1`
