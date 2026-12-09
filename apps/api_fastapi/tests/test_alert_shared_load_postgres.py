@@ -40,6 +40,10 @@ def test_one_thousand_independent_accounts_share_provider_snapshots(pg_push, sub
             row = c.execute("SELECT user_payload FROM auth_accounts WHERE user_payload->>'id'=%s", (identifier,)).fetchone()
         return User.model_validate(row["user_payload"]) if row else None
     monkeypatch.setattr(subject, "get_auth_user_by_id", current_user)
+    # Fail with an explicit isolated traceback if the harness is missing any
+    # production account/transaction setup, before the worker sanitizes errors.
+    with subject._alert_scope(users[0].id) as (owned_alerts, current):
+        assert current.id == users[0].id and len(owned_alerts) == 1
     original = subject.weather_provider.fetch_spot_detail
     provider_calls = []
     def forecast(*args, **kwargs):
