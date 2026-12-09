@@ -28,9 +28,10 @@ readiness. Keep notification-tap routing parked as requested; it is not fixed.
 - [ ] **Alert capacity:** default single-worker evaluation limits do not sustain
   1,000 active forecast/tide alerts at their intended recheck cadence. The offline
   tool below confirms the limit without contacting providers or sending push.
-  Live backlog measurement, a bounded shared-snapshot design and a real isolated
-  PostgreSQL/provider-latency load test are still needed. Do not call this solved
-  or raise spending limits to make the check pass.
+  A bounded shared-snapshot evaluator is implemented and tested in isolated real
+  PostgreSQL (details below), but remains off by default. Live backlog measurement,
+  a controlled rollout and distributed-spot/provider-latency checks remain. Do not
+  call all production scaling solved or raise spending limits to pass a test.
 - [ ] **Physical iPhone:** sustained frame timing, long-feed playback/recovery,
   uploads, account changes and cold starts on both installed web and signed
   native builds. Simulator/debug results are not release-device FPS evidence.
@@ -69,6 +70,38 @@ Worker diagnostics now distinguish provider-budget deferrals from run-deadline
 deferrals using aggregate counts only, with no account IDs, locations, tokens or
 notification content. Existing limits, rollout gates and provider behavior stay
 unchanged.
+
+### Shared-snapshot implementation and isolated workload
+
+Verified code: `fd81834`; [passing API and client CI](https://github.com/Tytansh/Tydes/actions/runs/48290147203).
+The API suite passed 1,639 tests with three skipped. The additional workload ran
+against disposable PostgreSQL 16, not production, with 1,000 separate free
+accounts and one combined forecast/wind/tide alert each at one shared spot.
+Synthetic providers supplied 120-hour snapshots with 10 ms injected latency.
+
+- Legacy first run: one completed alert, eight reserved provider attempts.
+- Shared first run: 200 completed alerts, the same eight reserved attempts.
+- All 1,000 completed in five runs, with 10 provider-loader calls and 40 reserved
+  attempts total; no leases leaked, all 1,000 usable baselines established,
+  zero real provider calls and zero pushes sent.
+- The shared phase took 31.422 seconds **excluding the worker's between-run
+  sleeps**. This is a CI fixture measurement, not an end-to-end notification
+  delay, production throughput guarantee, real provider latency or price estimate.
+
+The opt-in is `ALERT_EVALUATION_SHARED_SNAPSHOTS_ENABLED=true`; default is false.
+`ALERT_EVALUATION_MAX_JOBS_PER_RUN` bounds evaluation/database work (default 200,
+maximum 1,000); the existing run deadline still applies and each lease remains
+at most five jobs. Existing provider, per-account alert, rollout and push limits
+are not raised. Accounts, thresholds and matching results are never shared.
+Authorization precedes snapshot reuse, commit rechecks fresh eligibility, and
+the existing current-hour/freshness checks still reject stale model data.
+Provider errors are bounded rather than retried for every recipient.
+
+Cold spots still consume the original reservation; 1,000 different spots do not
+become scalable just because 1,000 users at one spot pass. The new cold-spot and
+canary-filter regressions cover this boundary. Source responses, account changes,
+rollout cancellation, active-plan caps and distinct alert thresholds remain tested.
+Production activation and monitoring are separate from the passing branch tests.
 
 ## Already in place
 
