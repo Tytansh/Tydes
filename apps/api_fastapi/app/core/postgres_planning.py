@@ -171,11 +171,15 @@ class PostgresPlanningRepository:
                                (last_id, len(rows) < limit))
             return len(rows)
 
-    def claim_due_alerts(self, *, limit: int = 3, lease_seconds: int = 180) -> list[AlertClaim]:
+    def claim_due_alerts(self, *, limit: int = 3, lease_seconds: int = 180,
+                         spot_ids: set[str] | None = None) -> list[AlertClaim]:
         allowed = allowed_user_ids()
         if allowed == frozenset():
             return []
+        if spot_ids is not None and not spot_ids:
+            return []
         scope = " AND jobs.user_id=ANY(%s)" if allowed is not None else ""
+        spot_scope = " AND alerts.payload->>'spot_id'=ANY(%s)" if spot_ids is not None else ""
         now = datetime.now(timezone.utc)
         with self._connect() as connection, connection.transaction():
             rows = connection.execute("""SELECT jobs.alert_id,jobs.user_id,jobs.configuration
@@ -184,9 +188,10 @@ class PostgresPlanningRepository:
                 WHERE jobs.next_due_at<=%s AND (jobs.leased_until IS NULL OR jobs.leased_until<=%s)
                   AND COALESCE((alerts.payload->>'enabled')::boolean,FALSE)
                   AND COALESCE((accounts.user_payload->>'email_verified')::boolean,FALSE)
-                  AND NOT COALESCE((accounts.user_payload->>'banned')::boolean,FALSE)""" + scope + """
+                  AND NOT COALESCE((accounts.user_payload->>'banned')::boolean,FALSE)""" + scope + spot_scope + """
                 ORDER BY jobs.next_due_at,jobs.alert_id LIMIT %s FOR UPDATE OF jobs SKIP LOCKED""",
-                (now, now, *([sorted(allowed)] if allowed is not None else []), min(max(limit, 1), 5))).fetchall()
+                (now, now, *([sorted(allowed)] if allowed is not None else []),
+                 *([sorted(spot_ids)] if spot_ids is not None else []), min(max(limit, 1), 5))).fetchall()
             claims = []
             for row in rows:
                 token = secrets.token_hex(16)

@@ -12,6 +12,8 @@ spec.loader.exec_module(capacity)
 
 @pytest.fixture
 def config(monkeypatch):
+    monkeypatch.delenv("ALERT_EVALUATION_SHARED_SNAPSHOTS_ENABLED", raising=False)
+    monkeypatch.delenv("ALERT_EVALUATION_MAX_JOBS_PER_RUN", raising=False)
     for key in ["BATCH_SIZE", "MAX_PROVIDER_OPERATIONS", "RUN_SECONDS", "INTERVAL_SECONDS"]:
         monkeypatch.delenv(f"ALERT_EVALUATION_{key}", raising=False)
     return AlertWorkerConfig.from_env()
@@ -38,6 +40,15 @@ def test_zero_capacity_is_explicit():
     assert report["maximum_evaluations_per_run"] == 0
     assert report["minimum_first_sweep_seconds"] is None
     assert report["sustainable_even_with_zero_execution_time"] is False
+
+
+def test_shared_mode_model_labels_spot_distribution_not_unlimited_scale():
+    config = AlertWorkerConfig(3, 8, 30, 60, shared_snapshots=True)
+    popular = capacity.capacity_report(1000, "combined", config, 1)
+    dispersed = capacity.capacity_report(1000, "combined", config, 1000)
+    assert popular["maximum_evaluations_per_run"] == 200
+    assert dispersed["maximum_evaluations_per_run"] == 1
+    assert not dispersed["sustainable_even_with_zero_execution_time"]
 
 
 def test_low_volume_boundary(config):

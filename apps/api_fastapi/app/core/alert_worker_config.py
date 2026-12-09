@@ -16,6 +16,8 @@ class AlertWorkerConfig:
     provider_operations: int
     run_seconds: int
     interval_seconds: int
+    shared_snapshots: bool = False
+    max_jobs_per_run: int = 200
 
     @classmethod
     def from_env(cls) -> "AlertWorkerConfig":
@@ -24,6 +26,8 @@ class AlertWorkerConfig:
             provider_operations=bounded_env("ALERT_EVALUATION_MAX_PROVIDER_OPERATIONS", 8, 1, 16),
             run_seconds=bounded_env("ALERT_EVALUATION_RUN_SECONDS", 30, 5, 120),
             interval_seconds=bounded_env("ALERT_EVALUATION_INTERVAL_SECONDS", 60, 60, 3600),
+            shared_snapshots=os.getenv("ALERT_EVALUATION_SHARED_SNAPSHOTS_ENABLED", "false").strip().lower() == "true",
+            max_jobs_per_run=bounded_env("ALERT_EVALUATION_MAX_JOBS_PER_RUN", 200, 1, 1000),
         )
 
 

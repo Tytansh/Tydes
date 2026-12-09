@@ -41,6 +41,8 @@ jobs:
       - run: python -m pip check
       - run: python -m pip_audit -r requirements.txt --progress-spinner off
       - run: python -m pytest -q
+      - name: Isolated 1000-account shared-alert workload
+        run: python -m pytest tests/test_alert_shared_load_postgres.py -q -s
   flutter:
     runs-on: ubuntu-24.04
     timeout-minutes: 15

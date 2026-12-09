@@ -69,10 +69,17 @@ class Database:
             return Rows()
         if query.startswith("select jobs.alert_id"):
             now, _, *rest = params
-            allowed = set(rest[0]) if len(rest) == 2 else None
+            position = 0
+            allowed = None
+            spots = None
+            if "jobs.user_id=any(%s)" in query:
+                allowed = set(rest[position]); position += 1
+            if "alerts.payload->>'spot_id'=any(%s)" in query:
+                spots = set(rest[position])
             limit = rest[-1]
             jobs = [row for row in self.jobs.values() if row["next_due_at"] <= now
                     and (allowed is None or row["user_id"] in allowed)
+                    and (spots is None or self.alerts[row["alert_id"]]["spot_id"] in spots)
                     and (row["leased_until"] is None or row["leased_until"] <= now)
                     and self.alerts[row["alert_id"]]["enabled"]
                     and self.accounts.get(row["user_id"], {}).get("email_verified")
@@ -334,6 +341,49 @@ def test_worker_respects_premium_cap_and_per_run_operation_budget(scheduler, mon
     assert result.claimed == 5 and result.evaluated == 2 and result.skipped == 3
     assert sum(row["enabled"] for row in database.alerts.values()) == 10
     assert database.alerts["a10"]["pause_reason"] == "active_limit" and len(subject.calls) == 2
+
+
+def test_shared_run_evaluates_ten_alerts_with_one_forecast_but_preserves_plan_cap(scheduler, monkeypatch):
+    subject, database, _ = scheduler
+    user = account(subject, premium=True)
+    database.accounts[user.id] = user.model_dump(mode="json")
+    database.alerts = {f"a{index:02}": alert(subject, f"a{index:02}").model_dump(mode="json") for index in range(11)}
+    monkeypatch.setenv("ALERT_EVALUATION_SHARED_SNAPSHOTS_ENABLED", "true")
+    result = run_alert_evaluations(subject, force=True)
+    assert result.completed == 10 and result.failed == 0
+    assert result.provider_operations_reserved == 4 and result.snapshots_reused == 9
+    assert len(subject.calls) == 1 and database.outbox == {}
+    assert database.alerts["a10"]["pause_reason"] == "active_limit"
+
+
+def test_shared_run_job_cap_and_rollout_still_apply(scheduler, monkeypatch):
+    subject, database, _ = scheduler
+    user = account(subject, premium=True)
+    database.accounts[user.id] = user.model_dump(mode="json")
+    database.alerts = {f"a{index:02}": alert(subject, f"a{index:02}").model_dump(mode="json") for index in range(10)}
+    monkeypatch.setenv("ALERT_EVALUATION_SHARED_SNAPSHOTS_ENABLED", "true")
+    monkeypatch.setenv("ALERT_EVALUATION_MAX_JOBS_PER_RUN", "4")
+    result = run_alert_evaluations(subject, force=True)
+    assert result.claimed == result.completed == 4
+    assert all(row["lease_token"] is None for row in database.jobs.values())
+    monkeypatch.setenv("PUSH_ROLLOUT_MODE", "disabled")
+    assert run_alert_evaluations(subject, force=True).claimed == 0
+
+
+def test_shared_snapshots_do_not_bypass_revocation_during_provider_work(scheduler, monkeypatch):
+    subject, database, _ = scheduler
+    user = account(subject, premium=True)
+    database.accounts[user.id] = user.model_dump(mode="json")
+    database.alerts = {f"a{index:02}": alert(subject, f"a{index:02}").model_dump(mode="json") for index in range(3)}
+    monkeypatch.setenv("ALERT_EVALUATION_SHARED_SNAPSHOTS_ENABLED", "true")
+    original = subject.weather_provider.fetch_spot_detail
+    def revoked(*args, **kwargs):
+        data = original(*args, **kwargs)
+        database.accounts[user.id]["banned"] = True
+        return data
+    monkeypatch.setattr(subject.weather_provider, "fetch_spot_detail", revoked)
+    result = run_alert_evaluations(subject, force=True)
+    assert result.completed == 0 and database.outbox == {}
 
 
 def test_elapsed_budget_stops_starting_provider_work_and_releases_claims(scheduler):

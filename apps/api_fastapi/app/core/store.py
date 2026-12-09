@@ -22,6 +22,7 @@ from pydantic import ValidationError
 from app.core.email_sender import send_password_reset_email, send_verification_email
 from app.core import alert_policy
 from app.core.alert_current_hour import current_alert_hour
+from app.core.alert_snapshots import AlertForecastSnapshots, AlertProviderBudgetExhausted
 from app.core.feed_pagination import (
     FEED_PAGE_MAX_SIZE, FeedEntry, FeedPage, FeedWindow, ProfileFeedPage, decode_feed_cursor,
     feed_datetime, feed_position, finish_feed_page,
@@ -1037,7 +1038,7 @@ class DemoStore:
             # whenever the live provider has a temporary outage.
             return build_estimated_forecasts(spot, spot_local_date(spot))
 
-    def get_detailed_forecast(self, spot_id: str) -> DetailedSpotForecast:
+    def get_detailed_forecast(self, spot_id: str, *, snapshots: AlertForecastSnapshots | None = None) -> DetailedSpotForecast:
         spot = self.get_spot(spot_id)
         if spot is None:
             return DetailedSpotForecast(spot_id=spot_id, available=False, note="Spot not found.")
@@ -1047,7 +1048,11 @@ class DemoStore:
                 note="Premium unlocks detailed hourly forecasts at every spot. You can also choose one live spot on the free plan.",
             )
         try:
+            if snapshots is not None:
+                return snapshots.forecast(spot_id, lambda: self.weather_provider.fetch_spot_detail(spot))
             return self.weather_provider.fetch_spot_detail(spot)
+        except AlertProviderBudgetExhausted:
+            raise
         except Exception as error:
             logger.warning("Detailed forecast unavailable for %s (%s)", spot.id, type(error).__name__)
             return DetailedSpotForecast(
@@ -1109,7 +1114,7 @@ class DemoStore:
             }
         )
 
-    def get_tides(self, spot_id: str, start_day: date | None = None) -> TideForecast:
+    def get_tides(self, spot_id: str, start_day: date | None = None, *, snapshots: AlertForecastSnapshots | None = None) -> TideForecast:
         spot = self.get_spot(spot_id)
         if spot is None:
             return TideForecast(
@@ -1129,11 +1134,16 @@ class DemoStore:
                 note=locked_note,
             )
         try:
+            if snapshots is not None:
+                day = start_day or spot_local_date(spot)
+                return snapshots.tides(spot_id, day, lambda: self.tide_provider.fetch_spot_tides(spot, day, days=5))
             return self.tide_provider.fetch_spot_tides(
                 spot,
                 start_day or spot_local_date(spot),
                 days=5,
             )
+        except AlertProviderBudgetExhausted:
+            raise
         except Exception as error:
             logger.warning("Live tide data unavailable for %s: %s", spot.id, error)
             return TideForecast(
@@ -3276,7 +3286,7 @@ class DemoStore:
     def _can_access_live_data(self, spot_id: str) -> bool:
         return self.user.premium or self.user.free_live_spot_id == spot_id
 
-    def _evaluate_alert(self, alert: Alert) -> None:
+    def _evaluate_alert(self, alert: Alert, *, snapshots: AlertForecastSnapshots | None = None) -> None:
         now = datetime.now(timezone.utc)
         previous_status = alert.status
         alert.last_evaluated_at = now
@@ -3314,7 +3324,8 @@ class DemoStore:
             # Hourly detail reuses the same shared marine/weather snapshot as
             # the daily cards: this does not introduce a new provider endpoint.
             # Today's maximum/mean cannot describe the hour an alert is for.
-            detail = self.get_detailed_forecast(alert.spot_id)
+            detail = (self.get_detailed_forecast(alert.spot_id, snapshots=snapshots) if snapshots is not None
+                      else self.get_detailed_forecast(alert.spot_id))
             forecast = current_alert_hour(
                 detail, spot_id=spot.id, local_day=spot_local_date(spot),
                 now=now, max_snapshot_age=FRESH_FORECAST_MAX_AGE,
@@ -3335,7 +3346,8 @@ class DemoStore:
                 unmet.append(f"wind above {alert.max_wind_kts}kts")
 
         if alert.tide_enabled:
-            tide = self.get_tides(alert.spot_id, now.date())
+            tide = (self.get_tides(alert.spot_id, now.date(), snapshots=snapshots) if snapshots is not None
+                    else self.get_tides(alert.spot_id, now.date()))
             if not tide.available or alert.tide_type is None or alert.tide_offset_hours is None:
                 waiting.append("tide data")
             else:

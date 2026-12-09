@@ -61,6 +61,24 @@ Worker logs report aggregate completed/failed counts and separate provider-budge
 and deadline deferrals; they never include recipient IDs or message content.
 See the outstanding operational checks in `docs/launch-checklist.md`.
 
+The opt-in `ALERT_EVALUATION_SHARED_SNAPSHOTS_ENABLED=true` evaluator reuses
+provider-only spot snapshots within one run. It is **off by default**. Each
+account still passes its own plan/verification/ban/configuration checks, and
+current-hour freshness is reevaluated before matching. No account, threshold,
+eligibility or notification result is cached. Stored snapshots are deep-copied
+and discarded when the run ends; provider failures do not retry for every user.
+Each distinct forecast or spot/day tide loader still reserves four attempts,
+including provider-cache hits. Only reuse of this run's already-loaded snapshot
+has zero additional loader cost. Provider and notification budgets are unchanged.
+
+This mode drains due alerts for already-loaded spots in leases of at most five,
+up to `ALERT_EVALUATION_MAX_JOBS_PER_RUN` (default 200, bounded 1–1,000) or the
+existing run deadline. Cold work remains oldest-due-first. The larger bound is
+for database/evaluation work, **not** paid requests or pushes; it must be load
+tested before production activation. The offline capacity tool accepts `--spots`
+to show why concentrated versus dispersed demand differs. A thousand different
+spots cannot be made timely just by caching one popular spot.
+
 Legacy schedules bootstrap in persisted 100-row batches. Leases expire after
 three minutes; no database locks are held while fetching forecasts. Pending
 unprocessed outbox entries are capped at 100 per recipient and become eligible for cleanup
