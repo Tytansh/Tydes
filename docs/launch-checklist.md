@@ -29,8 +29,8 @@ readiness. Keep notification-tap routing parked as requested; it is not fixed.
   1,000 active forecast/tide alerts at their intended recheck cadence. The offline
   tool below confirms the limit without contacting providers or sending push.
   A bounded shared-snapshot evaluator is implemented and tested in isolated real
-  PostgreSQL (details below), but remains off by default. Live backlog measurement,
-  a controlled rollout and live-provider latency checks remain; distributed-spot
+  PostgreSQL (details below), and a bounded production pilot is now enabled.
+  Live-provider latency and natural-run reuse measurements remain; distributed-spot
   and outage regressions now pass (see below). Do not
   call all production scaling solved or raise spending limits to pass a test.
 - [ ] **Physical iPhone:** sustained frame timing, long-feed playback/recovery,
@@ -127,11 +127,21 @@ are from isolated PostgreSQL and synthetic providers, never production users.
 - All scenarios made zero real weather/tide requests and sent zero pushes. Test
   outbox events existed only in the disposable schema, which the fixture removed.
 
-Controlled production rollout is still pending Render authentication. Start
-with shared snapshots enabled and `ALERT_EVALUATION_MAX_JOBS_PER_RUN=20`, after
-recording the current four evaluation limits and rollout/delivery gates. Preserve
-those provider/deadline/interval/push settings, deploy the passing commit, verify
-the live runtime configuration and observe natural scheduled runs/backlog.
+Controlled production pilot published December 9, 2026: Render deployment
+`dep-dcckbt6c6qcc73e1i05g` runs `c7cfdb1` with shared snapshots enabled and
+`ALERT_EVALUATION_MAX_JOBS_PER_RUN=20`. The live shell verified batch size 3,
+8 reserved provider operations/run, 30-second deadline and 60-second interval,
+unchanged from the previous defaults. Evaluation, public rollout, delivery,
+social and DM delivery remain enabled; test push remains disabled. Public
+`/health/ready` returned ready after deployment.
+
+Read-only aggregate queue checks found four jobs, three with baselines and no
+active leases. The verified/unbanned/enabled subset contained three jobs, none
+due, with its next due time at 2026-12-09 14:19:28 UTC. Consequently there was
+no natural evaluation-run log to measure during this check. This confirms the
+configuration and absence of an eligible backlog, not live-provider latency,
+snapshot reuse or notification delivery. Those measurements remain open.
+
 Do not create test alerts, force production jobs due, or send artificial pushes.
 Rollback by disabling only `ALERT_EVALUATION_SHARED_SNAPSHOTS_ENABLED`; retain
 jobs, baselines and outbox state, so existing deduplication is not reset.
