@@ -370,6 +370,18 @@ def test_shared_run_job_cap_and_rollout_still_apply(scheduler, monkeypatch):
     assert run_alert_evaluations(subject, force=True).claimed == 0
 
 
+def test_shared_run_does_not_spend_more_on_distinct_cold_spots(scheduler, monkeypatch):
+    subject, database, _ = scheduler
+    user = account(subject, premium=True)
+    database.accounts[user.id] = user.model_dump(mode="json")
+    database.alerts = {f"a{index}": alert(subject, f"a{index}", spot=spot.id).model_dump(mode="json") for index, spot in enumerate(subject.spots)}
+    monkeypatch.setenv("ALERT_EVALUATION_SHARED_SNAPSHOTS_ENABLED", "true")
+    result = run_alert_evaluations(subject, force=True)
+    assert result.completed == 2 and result.provider_operations_reserved == 8
+    assert len(subject.calls) == 2 and result.claimed == 2
+    assert database.jobs["a2"]["baseline_at"] is None
+
+
 def test_shared_snapshots_do_not_bypass_revocation_during_provider_work(scheduler, monkeypatch):
     subject, database, _ = scheduler
     user = account(subject, premium=True)

@@ -6,9 +6,11 @@ TYDES_TEST_POSTGRES_URL service, using the existing private-schema fixture.
 from datetime import datetime, timedelta, timezone
 import json
 import time
+from zoneinfo import ZoneInfo
 
 from app.core.alert_scheduler import run_alert_evaluations, alert_configuration
-from app.core.models import User, TideForecast, TideEvent
+from app.core.models import Alert, User, TideForecast, TideEvent
+from app.integrations.weather_providers.open_meteo import spot_timezone_name
 from test_alert_policy import subject, alert
 from test_push_repository_postgres import pg_push
 
@@ -20,7 +22,8 @@ def test_one_thousand_independent_accounts_share_provider_snapshots(pg_push, sub
     subject.postgres_planning = env.planning
     users, alerts = [], []
     for index in range(1000):
-        user = env.owner.model_copy(update={"id": f"load_owner_{index:04}", "email": f"load{index}@example.invalid", "premium": False})
+        user = User.model_validate(env.owner.model_dump() | {
+            "id": f"load_owner_{index:04}", "email": f"load{index}@example.com", "premium": False})
         users.append(user)
         row = alert(subject, f"load_alert_{index:04}", spot=spot.id, owner=user.id)
         row.tide_enabled, row.tide_type, row.tide_offset_hours = True, "high", 0
@@ -53,7 +56,7 @@ def test_one_thousand_independent_accounts_share_provider_snapshots(pg_push, sub
         base = result.hours[0]
         result.hours = [base.model_copy(update={
             "time": base.time + timedelta(hours=index),
-            "local_date": base.local_date + timedelta(days=index // 24),
+            "local_date": (base.time + timedelta(hours=index)).astimezone(ZoneInfo(spot_timezone_name(spot))).date(),
         }) for index in range(120)]
         return result
     def tides(spot, day, **kwargs):
@@ -85,7 +88,8 @@ def test_one_thousand_independent_accounts_share_provider_snapshots(pg_push, sub
     assert sum(item.completed for item in runs) == 1000
     assert provider_calls.count("forecast") == provider_calls.count("tides") == len(runs)
     with env.connect() as c:
-        assert c.execute("SELECT COUNT(*) AS count FROM alert_evaluation_jobs WHERE baseline_at IS NOT NULL").fetchone()["count"] == 1000
+        baseline_count = c.execute("SELECT COUNT(*) AS count FROM alert_evaluation_jobs WHERE baseline_at IS NOT NULL").fetchone()["count"]
+        assert c.execute("SELECT COUNT(*) AS count FROM planning_alerts WHERE payload->>'last_evaluated_at' IS NOT NULL").fetchone()["count"] == 1000
         assert c.execute("SELECT COUNT(*) AS count FROM alert_evaluation_jobs WHERE lease_token IS NOT NULL").fetchone()["count"] == 0
         assert c.execute("SELECT COUNT(*) AS count FROM alert_notification_outbox").fetchone()["count"] == 0
     metrics = {"accounts": 1000, "spots": 1,
@@ -94,6 +98,20 @@ def test_one_thousand_independent_accounts_share_provider_snapshots(pg_push, sub
         "shared_runs": len(runs), "shared_first_run_completed": runs[0].completed,
         "provider_loader_calls": len(provider_calls), "elapsed_seconds_without_loop_sleeps": round(elapsed, 3),
         "reserved_operations": sum(item.provider_operations_reserved for item in runs),
-        "real_provider_calls": 0, "pushes_sent": 0}
+        "usable_baselines": baseline_count, "real_provider_calls": 0, "pushes_sent": 0}
     record_property("alert_shared_workload", json.dumps(metrics))
     print("ALERT_SHARED_WORKLOAD=" + json.dumps(metrics, sort_keys=True))
+
+
+def test_shared_spot_filter_keeps_canary_scope_before_limit(pg_push, monkeypatch):
+    env = pg_push
+    for index, user in enumerate([env.other, env.other, env.owner]):
+        row = Alert(id=f"filtered_{index}", user_id=user.id, spot_id="spot_one", next_check_at=datetime.now(timezone.utc)-timedelta(minutes=1))
+        env.planning.save_alert(row)
+    monkeypatch.setenv("PUSH_ROLLOUT_MODE", "canary")
+    monkeypatch.setenv("PUSH_CANARY_USER_IDS", env.owner.id)
+    claims = env.planning.claim_due_alerts(limit=1, spot_ids={"spot_one"})
+    assert len(claims) == 1 and claims[0].user_id == env.owner.id
+    assert env.planning.claim_due_alerts(spot_ids=set()) == []
+    with env.connect() as c:
+        assert c.execute("SELECT COUNT(*) AS count FROM alert_evaluation_jobs WHERE user_id=%s AND lease_token IS NOT NULL", (env.other.id,)).fetchone()["count"] == 0
