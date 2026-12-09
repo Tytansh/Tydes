@@ -45,7 +45,13 @@ def test_one_thousand_independent_accounts_share_provider_snapshots(pg_push, sub
     def forecast(*args, **kwargs):
         provider_calls.append("forecast")
         time.sleep(.01)  # Deliberate synthetic latency, not a real provider.
-        return original(*args, **kwargs)
+        result = original(*args, **kwargs)
+        base = result.hours[0]
+        result.hours = [base.model_copy(update={
+            "time": base.time + timedelta(hours=index),
+            "local_date": base.local_date + timedelta(days=index // 24),
+        }) for index in range(120)]
+        return result
     def tides(spot, day, **kwargs):
         provider_calls.append("tides")
         time.sleep(.01)
@@ -79,7 +85,8 @@ def test_one_thousand_independent_accounts_share_provider_snapshots(pg_push, sub
         assert c.execute("SELECT COUNT(*) AS count FROM alert_evaluation_jobs WHERE lease_token IS NOT NULL").fetchone()["count"] == 0
         assert c.execute("SELECT COUNT(*) AS count FROM alert_notification_outbox").fetchone()["count"] == 0
     metrics = {"accounts": 1000, "spots": 1,
-        "synthetic_provider_latency_ms": 10, "baseline_completed_first_run": baseline.completed,
+        "synthetic_provider_latency_ms": 10, "forecast_hours_per_snapshot": 120,
+        "baseline_completed_first_run": baseline.completed,
         "shared_runs": len(runs), "shared_first_run_completed": runs[0].completed,
         "provider_loader_calls": len(provider_calls), "elapsed_seconds_without_loop_sleeps": round(elapsed, 3),
         "reserved_operations": sum(item.provider_operations_reserved for item in runs),
