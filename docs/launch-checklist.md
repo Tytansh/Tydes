@@ -30,7 +30,8 @@ readiness. Keep notification-tap routing parked as requested; it is not fixed.
   tool below confirms the limit without contacting providers or sending push.
   A bounded shared-snapshot evaluator is implemented and tested in isolated real
   PostgreSQL (details below), but remains off by default. Live backlog measurement,
-  a controlled rollout and distributed-spot/provider-latency checks remain. Do not
+  a controlled rollout and live-provider latency checks remain; distributed-spot
+  and outage regressions now pass (see below). Do not
   call all production scaling solved or raise spending limits to pass a test.
 - [ ] **Physical iPhone:** sustained frame timing, long-feed playback/recovery,
   uploads, account changes and cold starts on both installed web and signed
@@ -102,6 +103,38 @@ become scalable just because 1,000 users at one spot pass. The new cold-spot and
 canary-filter regressions cover this boundary. Source responses, account changes,
 rollout cancellation, active-plan caps and distinct alert thresholds remain tested.
 Production activation and monitoring are separate from the passing branch tests.
+
+### Multi-spot, outage and backlog verification
+
+Verified code: `5e5ac38`; [passing API and client CI](https://github.com/Tytansh/Tydes/actions/runs/48296294899).
+The backend suite passed 1,642 tests with three skipped. These workload figures
+are from isolated PostgreSQL and synthetic providers, never production users.
+
+- 1,000 accounts across 20 spots: all completed in 20 bounded runs; 50 completed
+  in the first run, 40 provider-loader calls, 160 reserved attempts total. The
+  repeated workload took 21.812 seconds excluding between-run worker sleeps.
+  Per-run reservations never exceeded eight, and no leases leaked.
+- 1,000 accounts at 1,000 distinct spots: three runs completed three alerts and
+  preserved the other 997 pending jobs. This deliberately proves the fixed API
+  budget still limits geographically dispersed demand; no claim of an hourly
+  1,000-distinct-spot capacity is made.
+- Outage/recovery: 40 accounts at two spots. Failure at one spot did not stop
+  the other 20 users being processed in the next run. First usable data did not
+  replay matches; a later real non-match-to-match transition created one event
+  per test account. A further outage/recovery produced no duplicate events or
+  stuck leases. Recovery due times were advanced inside the disposable test DB;
+  this does not certify real outage-recovery timing.
+- All scenarios made zero real weather/tide requests and sent zero pushes. Test
+  outbox events existed only in the disposable schema, which the fixture removed.
+
+Controlled production rollout is still pending Render authentication. Start
+with shared snapshots enabled and `ALERT_EVALUATION_MAX_JOBS_PER_RUN=20`, after
+recording the current four evaluation limits and rollout/delivery gates. Preserve
+those provider/deadline/interval/push settings, deploy the passing commit, verify
+the live runtime configuration and observe natural scheduled runs/backlog.
+Do not create test alerts, force production jobs due, or send artificial pushes.
+Rollback by disabling only `ALERT_EVALUATION_SHARED_SNAPSHOTS_ENABLED`; retain
+jobs, baselines and outbox state, so existing deduplication is not reset.
 
 ## Already in place
 
