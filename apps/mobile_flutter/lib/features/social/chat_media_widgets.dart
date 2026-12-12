@@ -8,11 +8,13 @@ import 'package:image_picker/image_picker.dart';
 import 'package:video_player/video_player.dart';
 import '../../core/media/native_hls_support.dart';
 import '../../core/media/video_playback_sources.dart';
+import '../../core/media/video_upload_preparation.dart'
+    deferred as video_upload;
 import '../../core/moderation/content_moderation.dart';
 import '../../core/network/api_error_message.dart';
 import '../../core/network/chat_media_models.dart';
 import 'chat_media_api.dart';
-import 'post_media_zoom.dart';
+import 'private_attachment_viewer.dart' deferred as private_viewer;
 import '../home/home_page.dart' show meProvider;
 
 final chatMediaPickerProvider = Provider<Future<XFile?> Function()>(
@@ -154,18 +156,33 @@ class _ChatMessageComposerState extends ConsumerState<ChatMessageComposer> {
           caps.reason ?? 'Private photos and videos are coming soon.',
         );
       }
-      final picked = await ref.read(chatMediaPickerProvider)();
+      var picked = await ref.read(chatMediaPickerProvider)();
       if (picked == null || !mounted || generation != _generation) return;
       final name = picked.name.toLowerCase();
       final video =
           picked.mimeType?.startsWith('video/') == true ||
-          RegExp(r'\.(mp4|mov|m4v|webm|avi)$').hasMatch(name);
+          RegExp(r'\.(mp4|mov|m4v|webm|avi|mkv|3gp)$').hasMatch(name);
       if (!(video ? caps.videosEnabled : caps.photosEnabled)) {
         throw StateError(
           video
               ? 'Private videos are not available yet. Photos are available.'
               : 'Private photos are not available yet.',
         );
+      }
+      if (video) {
+        setState(() {
+          _busy = true;
+          _error = null;
+        });
+        await video_upload.loadLibrary();
+        if (!mounted || generation != _generation) return;
+        picked = await video_upload.prepareVideoUpload(
+          picked,
+          maxBytes: caps.videoMaxBytes,
+          maxSeconds: caps.videoMaxSeconds,
+          privateMessage: true,
+        );
+        if (!mounted || generation != _generation) return;
       }
       final length = await picked.length();
       final limit = video ? caps.videoMaxBytes : caps.photoMaxBytes;
@@ -202,6 +219,10 @@ class _ChatMessageComposerState extends ConsumerState<ChatMessageComposer> {
     } catch (error) {
       if (mounted && generation == _generation) {
         setState(() => _error = friendlyErrorMessage(error));
+      }
+    } finally {
+      if (mounted && generation == _generation && _busy) {
+        setState(() => _busy = false);
       }
     }
   }
@@ -531,77 +552,89 @@ class _ChatMediaBubbleState extends ConsumerState<ChatMediaBubble> {
       final scope = _scope;
       final owner = widget.ownerId;
       final mediaType = widget.attachment.mediaType;
-      // A still-valid, account-scoped lease can serve both preview and viewer.
-      // Expired leases are renewed by the resolver, not on every tap/rebuild.
-      final access = await _load();
-      if (!mounted || generation != _generation) return;
+      // Open the viewer immediately; keep private access validation asynchronous
+      // inside it instead of making the tap wait for a refreshed lease.
+      final access = _load();
+      final viewerCode = private_viewer.loadLibrary();
+      unawaited(
+        viewerCode.then<void>((_) {}, onError: (Object _, StackTrace _) {}),
+      );
+      unawaited(
+        access.then<void>((_) {}, onError: (Object _, StackTrace _) {}),
+      );
+      Future<Map<String, dynamic>> renewAccess() {
+        if (!mounted || generation != _generation || scope != _scope) {
+          throw StateError('Your conversation changed.');
+        }
+        return _load(forceRefresh: true);
+      }
+
       await showDialog<void>(
         context: context,
+        useSafeArea: false,
+        barrierColor: Colors.black,
         builder: (_) => Consumer(
           builder: (context, ref, _) {
             final account = ref.watch(meProvider);
-            if (account.isLoading ||
+            final unavailable =
+                account.isLoading ||
                 account.hasError ||
-                account.valueOrNull?.id != owner) {
-              return const Dialog(
-                child: Padding(
-                  padding: EdgeInsets.all(24),
-                  child: Text('Your account changed. Reopen this attachment.'),
-                ),
-              );
-            }
-            return Dialog(
-              insetPadding: const EdgeInsets.all(16),
-              child: ConstrainedBox(
-                constraints: const BoxConstraints(
-                  maxWidth: 680,
-                  maxHeight: 680,
-                ),
-                child: ColoredBox(
-                  color: Colors.black,
-                  child: Stack(
-                    fit: StackFit.expand,
-                    children: [
-                      if (mediaType == 'video')
-                        ChatVideoViewer(
-                          url: access['url'] as String,
-                          fallbackUrl: access['fallback_url'] as String?,
-                          renewAccess: () {
-                            if (!mounted ||
-                                generation != _generation ||
-                                scope != _scope) {
-                              throw StateError('Your conversation changed.');
-                            }
-                            return _load(forceRefresh: true);
-                          },
-                        )
-                      else
-                        PostMediaZoom(
-                          child: Image.network(
-                            access['url'] as String,
-                            fit: BoxFit.contain,
-                            cacheWidth: 2048,
-                            frameBuilder: _privateImageFrame,
-                            errorBuilder: (_, _, _) => const Center(
+                account.valueOrNull?.id != owner;
+            return Dialog.fullscreen(
+              backgroundColor: Colors.black,
+              child: SafeArea(
+                child: Stack(
+                  fit: StackFit.expand,
+                  children: [
+                    if (unavailable)
+                      const Center(
+                        child: Text(
+                          'Your account changed. Reopen this attachment.',
+                          style: TextStyle(color: Colors.white70),
+                        ),
+                      )
+                    else
+                      FutureBuilder<void>(
+                        future: viewerCode,
+                        builder: (context, code) {
+                          if (code.hasError) {
+                            return const Center(
                               child: Text(
-                                'Photo unavailable. Close and reopen to retry.',
+                                'Viewer could not load. Close and reopen to retry.',
                                 style: TextStyle(color: Colors.white70),
                               ),
-                            ),
-                          ),
-                        ),
-                      Positioned(
-                        right: 4,
-                        top: 4,
-                        child: IconButton(
-                          tooltip: 'Close media',
-                          color: Colors.white,
-                          onPressed: () => Navigator.of(context).pop(),
-                          icon: const Icon(Icons.close),
-                        ),
+                            );
+                          }
+                          if (code.connectionState != ConnectionState.done) {
+                            return const Center(
+                              child: CircularProgressIndicator(
+                                strokeWidth: 2,
+                                color: Colors.white70,
+                              ),
+                            );
+                          }
+                          return private_viewer.PrivateAttachmentViewer(
+                            access: access,
+                            mediaType: mediaType,
+                            renewAccess: renewAccess,
+                            isCurrent: () =>
+                                mounted &&
+                                generation == _generation &&
+                                scope == _scope,
+                          );
+                        },
                       ),
-                    ],
-                  ),
+                    Positioned(
+                      right: 4,
+                      top: 4,
+                      child: IconButton(
+                        tooltip: 'Close media',
+                        color: Colors.white,
+                        onPressed: () => Navigator.of(context).pop(),
+                        icon: const Icon(Icons.close),
+                      ),
+                    ),
+                  ],
                 ),
               ),
             );
@@ -779,10 +812,12 @@ class ChatVideoViewer extends StatefulWidget {
     super.key,
     required this.url,
     this.fallbackUrl,
+    this.posterUrl,
     this.renewAccess,
   });
   final String url;
   final String? fallbackUrl;
+  final String? posterUrl;
   final Future<Map<String, dynamic>> Function()? renewAccess;
   @override
   State<ChatVideoViewer> createState() => _ChatVideoViewerState();
@@ -949,7 +984,26 @@ class _ChatVideoViewerState extends State<ChatVideoViewer>
       );
     }
     if (c == null || !c.value.isInitialized) {
-      return const Center(child: CircularProgressIndicator());
+      return Stack(
+        fit: StackFit.expand,
+        children: [
+          if (widget.posterUrl != null)
+            Image.network(
+              widget.posterUrl!,
+              headers: kIsWeb ? null : const {'Referer': 'https://tydes.io/'},
+              fit: BoxFit.contain,
+              cacheWidth: 840,
+              gaplessPlayback: true,
+              errorBuilder: (_, _, _) => const SizedBox.shrink(),
+            ),
+          const Center(
+            child: CircularProgressIndicator(
+              strokeWidth: 2,
+              color: Colors.white70,
+            ),
+          ),
+        ],
+      );
     }
     return Stack(
       fit: StackFit.expand,

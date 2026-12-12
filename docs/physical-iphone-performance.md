@@ -69,6 +69,45 @@ stage exceed 16.666 ms or 8.333 ms. This is one Flutter stage-work sample, not
 actual presentation FPS, a cold-cache test or proof that message media loads
 quickly. No before/after speedup or production change is claimed.
 
+The owner subsequently reported media appearing in approximately 3–4 seconds
+and requested improvement. This is a human-observed estimate, not a timed
+network measurement. Photo preview versus video-playback delay is being clarified.
+Code inspection confirms `chat_media.access()` currently returns the original
+private photo URL as both `url` and `thumbnail_url`; bubble `cacheWidth: 840`
+reduces decode dimensions but does not reduce transferred original bytes. This
+is an optimization opportunity, not proof of the entire observed delay's cause.
+Existing account-scoped short-lived leases, pending-request reuse and membership
+checks must remain intact. No privacy/cache-policy change is authorized by a
+performance score, and no private media was exported for this inspection.
+
+## Message viewer follow-up — implemented, device retest pending
+
+The owner clarified that chat videos open in a larger player after tapping, then
+requested removal of the inset black-framed/grey-backdrop appearance. The shared
+message-media viewer now uses a full-screen black surface with safe-area controls
+and contained media rather than a fixed 680-by-680 dialog with 16-pixel insets.
+Compact chat bubbles remain unchanged. Media is not cropped or stretched.
+
+The viewer route opens before renewed access finishes, while the player is still
+gated on successful private access and the current account/conversation. Failed
+access can retry inside the viewer. The video loader reuses the existing decoded
+840-pixel preview while initialization runs; it does not prefetch video bodies,
+autoplay chat media or change signed expiry, server permissions or CDN settings.
+This reduces the blank/unresponsive opening phase; it is **not evidence that
+network transfer or the reported 3–4-second playback startup is solved**.
+
+Regression tests verify full viewport sizing at phone/desktop widths before a
+delayed access response, no player creation before authorization, no extra poster
+download, no autoplay, access retry, retained bubble sizing, account-change
+privacy and close-during-initialization. Analysis is clean; all 1,316 Flutter tests
+pass. Production publication and physical-device appearance/playback retest remain
+pending. The signed updated profile build compiled successfully using the same
+SDK as the baseline. The owner was told the phone could be disconnected while
+Mac-side checks/building ran. The subsequent signed profile build, including the
+upload-compatibility changes in `video-upload-compatibility.md`, was installed on
+the reconnected physical iPhone without uninstalling it. Owner confirmation of
+appearance/playback and an actual failed-camera-video retry remain pending.
+
 ## Measurement entry point
 
 `tool/native_performance_profile.dart` wraps the actual TYDES app, not a synthetic

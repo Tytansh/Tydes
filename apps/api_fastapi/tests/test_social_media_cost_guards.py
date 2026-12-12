@@ -356,6 +356,8 @@ def test_public_metadata_reader_is_same_origin_bucket_key_with_short_timeouts_an
 
 
 def test_public_video_quota_precedes_signing_and_provider_work(monkeypatch):
+    # Explicit tight operator budget must still reject before provider work.
+    monkeypatch.setenv("MEDIA_USER_BYTES_PER_DAY", "734003200")
     ledger, storage, bunny = MediaUploadLedger(), Storage(), Bunny()
     signed = []
     storage.create_direct_upload_url = lambda name, **kw: signed.append((name, kw)) or "https://r2.invalid/?signed"

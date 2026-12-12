@@ -58,6 +58,11 @@ def test_real_isolated_decoder_accepts_generated_clip(clip):
     assert result == {"duration_seconds": 2.0, "width": 320, "height": 240, "frame_count": 24}
 
 
+def test_real_isolated_decoder_accepts_one_minute_clip_with_existing_resource_caps(tmp_path):
+    result = validation._run_worker(make_clip(tmp_path / "minute.mp4", seconds=60))
+    assert result["duration_seconds"] == 60 and result["frame_count"] == 720
+
+
 def test_real_isolated_decoder_checks_audio_and_video(tmp_path):
     result = validation._run_worker(make_clip(tmp_path / "audio.mp4", audio=True))
     assert 2 <= result["duration_seconds"] <= 2.1
@@ -65,12 +70,12 @@ def test_real_isolated_decoder_checks_audio_and_video(tmp_path):
 
 
 def test_real_decoder_rejects_long_clip_before_bunny(tmp_path):
-    with pytest.raises(ValueError, match="30 seconds"):
-        validation._run_worker(make_clip(tmp_path / "long.mp4", seconds=31))
+    with pytest.raises(ValueError, match="60 seconds"):
+        validation._run_worker(make_clip(tmp_path / "long.mp4", seconds=61))
 
 
 def test_decoded_timing_rejects_forged_duration_labels(tmp_path):
-    path = make_clip(tmp_path / "forged.mp4", seconds=31)
+    path = make_clip(tmp_path / "forged.mp4", seconds=61)
     data = bytearray(path.read_bytes())
     for atom in (b"mvhd", b"mdhd"):
         cursor = 0
@@ -80,7 +85,7 @@ def test_decoded_timing_rejects_forged_duration_labels(tmp_path):
             data[index + 20:index + 24] = scale.to_bytes(4, "big")
             cursor = index + 24
     path.write_bytes(data)
-    with pytest.raises(ValueError, match="30 seconds"):
+    with pytest.raises(ValueError, match="60 seconds"):
         validation._run_worker(path)
 
 
@@ -270,7 +275,7 @@ def test_common_decoded_timeline_rejects_forged_audio_offset(monkeypatch):
     video = SimpleNamespace(type="video", codec_context=video_context, duration=2, time_base=Fraction(1))
     audio = SimpleNamespace(type="audio", codec_context=audio_context, duration=2, time_base=Fraction(1))
     video_frame = SimpleNamespace(pts=0, time_base=Fraction(1), duration=2, width=320, height=240)
-    audio_frame = SimpleNamespace(pts=40, time_base=Fraction(1), samples=1024)
+    audio_frame = SimpleNamespace(pts=80, time_base=Fraction(1), samples=1024)
     class Container:
         duration = 2_000_000
         streams = SimpleNamespace(video=[video], audio=[audio])

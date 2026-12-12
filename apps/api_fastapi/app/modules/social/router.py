@@ -34,6 +34,7 @@ from app.core.store import store
 from app.core.social_media_dimensions import resolve_post_media_dimensions, with_verified_upload_dimensions
 from app.core.social_video_ingest import MAX_SOCIAL_VIDEO_STORAGE_BYTES, complete_staged_video
 from app.core.video_metadata import mp4_duration_seconds
+from app.core.public_video_validation import MAX_SECONDS as VIDEO_MAX_SECONDS
 
 router = APIRouter(prefix="/social", tags=["social"])
 ALLOWED_IMAGE_TYPES = {"image/jpeg": ".jpg", "image/png": ".png", "image/webp": ".webp"}
@@ -51,7 +52,7 @@ MAX_PHOTO_BYTES = 15 * 1024 * 1024
 MAX_VIDEO_BYTES = 25 * 1024 * 1024
 MAX_BUNNY_VIDEO_BYTES = 250 * 1024 * 1024
 MAX_THUMBNAIL_BYTES = 2 * 1024 * 1024
-MAX_VIDEO_DURATION_SECONDS = 30.5
+MAX_VIDEO_DURATION_SECONDS = float(VIDEO_MAX_SECONDS)
 MAX_POST_BODY_CHARS = 1600
 MAX_POST_BODY_LINES = 16
 
@@ -823,7 +824,7 @@ def complete_direct_media_upload(
             if duration is None:
                 raise ValueError("Could not verify the video. Export it as an MP4 and retry.")
             if duration > MAX_VIDEO_DURATION_SECONDS:
-                raise ValueError("Videos can be up to 30 seconds long.")
+                raise ValueError("Videos can be up to 60 seconds long.")
 
         if reservation.pending_thumbnail_name is not None:
             thumbnail_metadata = storage.object_metadata(

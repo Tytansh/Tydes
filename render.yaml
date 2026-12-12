@@ -86,13 +86,13 @@ services:
       - key: MEDIA_UPLOADS_PER_MINUTE
         value: '4'
       - key: MEDIA_VIDEOS_PER_USER_DAY
-        value: '2'
+        value: '6'
       - key: MEDIA_PREMIUM_VIDEOS_PER_USER_DAY
-        value: '5'
+        value: '12'
       - key: MEDIA_UPLOADS_PER_USER_DAY
         value: '40'
       - key: MEDIA_USER_BYTES_PER_DAY
-        value: '734003200'
+        value: '2147483648'
       - key: MEDIA_GLOBAL_BYTES_PER_DAY
         value: '2147483648'
       - key: MEDIA_GLOBAL_UPLOADS_PER_DAY

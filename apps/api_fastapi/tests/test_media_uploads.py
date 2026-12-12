@@ -1,4 +1,5 @@
 from datetime import datetime, timedelta, timezone
+from dataclasses import replace
 from pathlib import Path
 import sys
 
@@ -58,6 +59,29 @@ def test_upload_ledger_enforces_video_daily_limit():
 
     with pytest.raises(UploadQuotaExceeded, match="video upload limit"):
         ledger.reserve(_reservation(2), limits)
+
+
+def test_default_free_policy_admits_three_worst_case_public_video_reservations(monkeypatch):
+    for name in (
+        "MEDIA_UPLOADS_PER_MINUTE", "MEDIA_VIDEOS_PER_USER_DAY", "MEDIA_USER_BYTES_PER_DAY",
+        "MEDIA_USER_RETAINED_BYTES", "MEDIA_GLOBAL_BYTES_PER_DAY", "MEDIA_GLOBAL_RETAINED_BYTES",
+    ):
+        monkeypatch.delenv(name, raising=False)
+    limits = UploadLimits.from_env()
+    assert limits.videos_per_user_day == 6
+    assert limits.global_bytes_per_day == 2 * 1024**3
+    assert limits.global_retained_bytes == 50 * 1024**3
+    ledger = MediaUploadLedger()
+    for index in range(3):
+        ledger.reserve(replace(_reservation(index), storage_provider="bunny_stream",
+            expected_bytes=314 * 1024**2, chat_source_bytes=250 * 1024**2), limits)
+
+
+def test_explicit_operator_upload_limits_are_preserved(monkeypatch):
+    monkeypatch.setenv("MEDIA_VIDEOS_PER_USER_DAY", "2")
+    monkeypatch.setenv("MEDIA_USER_BYTES_PER_DAY", "734003200")
+    limits = UploadLimits.from_env()
+    assert limits.videos_per_user_day == 2 and limits.user_bytes_per_day == 734003200
 
 
 def test_upload_ledger_enforces_per_user_retained_storage_limit():

@@ -22,11 +22,11 @@ from threading import BoundedSemaphore
 import time
 
 MAX_SOURCE_BYTES = 50 * 1024 * 1024
-MAX_SECONDS = 30.5
+MAX_SECONDS = 60.5
 MAX_EDGE = 4096
 MAX_PIXELS = 4096 * 2160
-MAX_VIDEO_FRAMES = 3660
-MAX_AUDIO_FRAMES = 6000
+MAX_VIDEO_FRAMES = 7260
+MAX_AUDIO_FRAMES = 12000
 MAX_PACKETS = 20_000
 CPU_SECONDS = 20
 WALL_SECONDS = 25
@@ -159,7 +159,7 @@ def _run_worker(path: Path) -> dict:
             raise ValueError("Video verification returned invalid metadata.")
         if process.returncode != 0 or report.get("ok") is not True:
             message = {
-                "duration": "Videos must be no longer than 30 seconds.",
+                "duration": "Videos must be no longer than 60 seconds. Trim this clip and try again.",
                 "dimensions": "Video is too large to process. Re-export at 4K or lower.",
                 "format": "This video format is not supported. Re-export as H.264 or HEVC MP4/MOV.",
             }.get(report.get("error"), "Video could not be verified. Re-export it as an MP4 or MOV.")

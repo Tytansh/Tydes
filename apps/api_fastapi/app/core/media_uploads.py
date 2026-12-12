@@ -30,11 +30,11 @@ class UploadLimits:
             videos_per_user_day=_positive_env(
                 "MEDIA_PREMIUM_VIDEOS_PER_USER_DAY" if premium
                 else "MEDIA_VIDEOS_PER_USER_DAY",
-                5 if premium else 2,
+                12 if premium else 6,
             ),
             media_per_user_day=_positive_env("MEDIA_UPLOADS_PER_USER_DAY", 40),
             user_bytes_per_day=_positive_env(
-                "MEDIA_USER_BYTES_PER_DAY", 700 * 1024 * 1024
+                "MEDIA_USER_BYTES_PER_DAY", 2 * 1024 * 1024 * 1024
             ),
             user_retained_bytes=_positive_env(
                 "MEDIA_USER_RETAINED_BYTES", 2 * 1024 * 1024 * 1024
@@ -1319,7 +1319,7 @@ def _enforce_limits(
         reservation.media_type == "video"
         and user_video_day_count >= limits.videos_per_user_day
     ):
-        raise UploadQuotaExceeded("You reached today's video upload limit.")
+        raise UploadQuotaExceeded(f"You reached today's video upload limit ({limits.videos_per_user_day} videos). Try again tomorrow.")
     if user_day_bytes + reservation.total_bytes > limits.user_bytes_per_day:
         raise UploadQuotaExceeded("You reached today's upload size limit.")
     if global_day_count >= limits.global_uploads_per_day:

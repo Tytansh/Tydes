@@ -165,6 +165,66 @@ XFile _photo([Uint8List? bytes]) => XFile.fromData(
 );
 
 void main() {
+  for (final entry in {
+    'clip.MOV': 'video/quicktime',
+    'clip.m4v': 'video/x-m4v',
+  }.entries) {
+    test(
+      'private upload normalizes generic picker type for ${entry.key}',
+      () async {
+        final fixture = _Fixture()..completingType = 'video';
+        await (await fixture.session()).upload(
+          XFile.fromData(
+            Uint8List(16),
+            name: entry.key,
+            path: entry.key,
+            mimeType: 'application/octet-stream',
+          ),
+          'video',
+          cancellation: CancelToken(),
+          onReservation: (_) {},
+          onProgress: (_) {},
+        );
+        final reservation = fixture.accountTransport.calls.singleWhere(
+          (call) => call.options.path == '/messages/media/uploads',
+        );
+        expect((reservation.options.data as Map)['content_type'], entry.value);
+        expect(
+          fixture.uploadTransport.calls.single.options.headers['Content-Type'],
+          entry.value,
+        );
+      },
+    );
+  }
+  test(
+    'unsupported private videos fail before reserving or uploading bytes',
+    () async {
+      final fixture = _Fixture();
+      final session = await fixture.session();
+      await expectLater(
+        session.upload(
+          XFile.fromData(
+            Uint8List(16),
+            name: 'clip.avi',
+          path: 'clip.avi',
+            mimeType: 'video/mp4',
+          ),
+          'video',
+          cancellation: CancelToken(),
+          onReservation: (_) {},
+          onProgress: (_) {},
+        ),
+        throwsA(isA<StateError>()),
+      );
+      expect(fixture.uploadTransport.calls, isEmpty);
+      expect(
+        fixture.accountTransport.calls.where(
+          (call) => call.options.path == '/messages/media/uploads',
+        ),
+        isEmpty,
+      );
+    },
+  );
   test(
     'photo bytes go only to the signed provider PUT, never the API',
     () async {
@@ -263,7 +323,7 @@ void main() {
           ..uploadProtocol = protocol;
         await expectLater(
           (await fixture.session()).upload(
-            XFile.fromData(Uint8List(12), name: 'clip.mp4'),
+            XFile.fromData(Uint8List(12), name: 'clip.mp4', path: 'clip.mp4'),
             'video',
             cancellation: CancelToken(),
             onReservation: (_) {},
@@ -289,7 +349,7 @@ void main() {
       fixture.uploadHandler = (_) => _json({'detail': 'Unavailable'}, 503);
       await expectLater(
         (await fixture.session()).upload(
-          XFile.fromData(Uint8List(12), name: 'clip.mp4'),
+          XFile.fromData(Uint8List(12), name: 'clip.mp4', path: 'clip.mp4'),
           'video',
           cancellation: CancelToken(),
           onReservation: (_) {},

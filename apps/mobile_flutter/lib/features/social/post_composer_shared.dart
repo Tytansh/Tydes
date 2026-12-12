@@ -114,7 +114,7 @@ String postActionErrorMessage(Object error) {
     if (error.type == DioExceptionType.sendTimeout ||
         error.type == DioExceptionType.receiveTimeout ||
         error.type == DioExceptionType.connectionTimeout) {
-      return 'Upload timed out while TYDES was finishing it. Try again — videos up to 30 seconds are supported.';
+      return 'Upload timed out while TYDES was finishing it. Try again — videos up to 60 seconds are supported.';
     }
     final data = error.response?.data;
     if (data is Map<String, dynamic> && data['detail'] is String) {

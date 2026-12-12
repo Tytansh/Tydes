@@ -232,10 +232,10 @@ def test_invalid_photo_is_rejected_and_deleted(fixture, bad_size, bad_header):
 def test_video_processing_and_actual_encoded_storage_guard(fixture):
     user, ledger, _, video = fixture
     identifier = upload(fixture, "video")["id"]
-    assert ledger.get(identifier, user.id).total_bytes == chat_media.VIDEO_MAX_BYTES + 16
+    assert ledger.get(identifier, user.id).total_bytes == chat_media.VIDEO_MAX_STORAGE_BYTES + 16
     video.video = BunnyVideo("video-guid", 2, None, 100)
     assert chat_media.complete(user, identifier)["status"] == "processing"
-    video.video = BunnyVideo("video-guid", 3, 18, chat_media.VIDEO_MAX_BYTES + 1, encode_progress=100)
+    video.video = BunnyVideo("video-guid", 3, 18, chat_media.VIDEO_MAX_STORAGE_BYTES + 1, encode_progress=100)
     with pytest.raises(HTTPException) as error:
         chat_media.complete(user, identifier)
     assert error.value.status_code == 400
@@ -243,7 +243,29 @@ def test_video_processing_and_actual_encoded_storage_guard(fixture):
     assert ledger.get(identifier, user.id).status == "rejected"
 
 
-@pytest.mark.parametrize("duration,size", [(31, 100), (float("nan"), 100), (-1, 100)])
+def test_minute_private_video_can_include_multiple_encoded_copies_within_reservation(fixture):
+    user, ledger, _, video = fixture
+    identifier = upload(fixture, "video")["id"]
+    video.video = BunnyVideo("video-guid", 3, 60, 70 * 1024 * 1024, encode_progress=100,
+        available_resolutions=("240p", "360p", "480p"), has_mp4_fallback=True)
+    assert chat_media.complete(user, identifier)["status"] == "ready"
+    assert ledger.get(identifier, user.id).expected_bytes == chat_media.VIDEO_MAX_STORAGE_BYTES
+
+
+def test_old_pending_video_cannot_exceed_its_original_storage_reservation(fixture):
+    from dataclasses import replace
+    user, ledger, _, video = fixture
+    identifier = upload(fixture, "video")["id"]
+    ledger._memory[identifier] = replace(ledger.get(identifier, user.id), expected_bytes=chat_media.VIDEO_MAX_BYTES)
+    video.video = BunnyVideo("video-guid", 3, 60, 70 * 1024 * 1024, encode_progress=100,
+        available_resolutions=("240p", "360p", "480p"), has_mp4_fallback=True)
+    with pytest.raises(HTTPException) as error:
+        chat_media.complete(user, identifier)
+    assert error.value.status_code == 400
+    assert ledger.get(identifier, user.id).status == "rejected"
+
+
+@pytest.mark.parametrize("duration,size", [(61, 100), (float("nan"), 100), (-1, 100)])
 def test_unverifiable_video_never_becomes_ready(fixture, duration, size):
     user, ledger, _, video = fixture
     identifier = upload(fixture, "video")["id"]
@@ -375,9 +397,9 @@ def test_lagging_finished_metadata_does_not_extend_the_import_deadline(fixture):
 
 
 @pytest.mark.parametrize("change", [
-    {"storage_size": chat_media.VIDEO_MAX_BYTES + 1},
+    {"storage_size": chat_media.VIDEO_MAX_STORAGE_BYTES + 1},
     {"length_seconds": float("nan")},
-    {"length_seconds": 31},
+    {"length_seconds": 61},
     {"available_resolutions": ("480p", "1080p")},
     {"status": 5}, {"status": 8},
 ])
@@ -704,9 +726,9 @@ def test_private_video_reserves_exact_immutable_r2_source_without_any_bunny_gran
     assert target["upload"]["headers"] == {"Content-Type": "video/mp4", "If-None-Match": "*"}
     assert storage.target[1] == {"content_type": "video/mp4", "content_length": 16, "expires_seconds": 900}
     assert row.chat_source_name == row.pending_name
-    assert row.chat_source_bytes == 16 and row.expected_bytes == chat_media.VIDEO_MAX_BYTES
+    assert row.chat_source_bytes == 16 and row.expected_bytes == chat_media.VIDEO_MAX_STORAGE_BYTES
     assert row.external_id is None and row.chat_import_state == "staged"
-    assert row.total_bytes == chat_media.VIDEO_MAX_BYTES + 16
+    assert row.total_bytes == chat_media.VIDEO_MAX_STORAGE_BYTES + 16
     assert bunny.fetches == bunny.resolves == []
     assert "Bunny" not in str(target) and "AuthorizationSignature" not in str(target)
 
@@ -729,7 +751,7 @@ def test_rejected_source_never_creates_or_imports_paid_video_and_waits_for_write
     user, ledger, storage, bunny = fixture
     identifier = upload(fixture, "video")["id"]
     def invalid(*args):
-        raise ValueError("Videos must be no longer than 30 seconds.")
+        raise ValueError("Videos must be no longer than 60 seconds.")
     monkeypatch.setattr(chat_media.video_validation, "validate_staged_video", invalid)
     with pytest.raises(HTTPException) as error:
         chat_media.complete(user, identifier)
@@ -902,7 +924,7 @@ def test_unknown_canceled_import_reconciles_before_cleanup_without_resubmitting(
     with pytest.raises(RuntimeError, match="reconciliation"):
         chat_media._delete(row)
     assert storage.deleted == bunny.deleted == []
-    assert row.total_bytes == chat_media.VIDEO_MAX_BYTES + 16
+    assert row.total_bytes == chat_media.VIDEO_MAX_STORAGE_BYTES + 16
     past = datetime.now(timezone.utc) - timedelta(seconds=1)
     ledger._memory[identifier] = replace(row, expires_at=past, chat_source_read_expires_at=past)
     bunny.resolved_id = "video-guid"

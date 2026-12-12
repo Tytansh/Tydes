@@ -13,10 +13,10 @@ import time
 from app.core.video_metadata import _box_header, _dimensions_from_tkhd
 
 MAX_METADATA_BYTES = 512 * 1024
-MAX_VIDEO_FRAMES = 7320  # 30.5 s at 240 fps; do not trust mvhd alone.
+MAX_VIDEO_FRAMES = 14520  # 60.5 s at 240 fps; do not trust mvhd alone.
 MAX_PIXELS = 4096 * 2304
 MAX_EDGE = 4096
-MAX_SECONDS = Fraction(61, 2)
+MAX_SECONDS = Fraction(121, 2)
 
 
 def _require(condition, message="Video metadata is inconsistent. Re-export as H.264/HEVC MP4 or MOV."):
@@ -52,7 +52,7 @@ def _timing(data):
     scale = int.from_bytes(data[position:position + 4], "big")
     duration = int.from_bytes(data[position + 4:position + 4 + size], "big")
     _require(0 < scale <= 1_000_000_000 and 0 < duration)
-    _require(Fraction(duration, scale) <= MAX_SECONDS, "Videos can be up to 30 seconds long.")
+    _require(Fraction(duration, scale) <= MAX_SECONDS, "Videos can be up to 60 seconds long. Trim this clip and try again.")
     return scale, duration
 
 
@@ -323,7 +323,7 @@ def _track(data, movie_scale, mdats):
             clock += delta
         presentation_start, presentation_end = min(starts), max(ends)
         _require(Fraction(presentation_end - presentation_start, scale) <= MAX_SECONDS,
-                 "Video presentation timestamps exceed 30 seconds.")
+                 "Video presentation timestamps exceed 60 seconds.")
     edits = _one(boxes, b"edts", optional=True)
     if edits is not None:
         elst = _one(list(_boxes(edits)), b"elst")

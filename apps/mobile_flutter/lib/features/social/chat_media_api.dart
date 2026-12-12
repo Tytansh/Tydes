@@ -4,6 +4,7 @@ import 'package:flutter/foundation.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:image_picker/image_picker.dart';
 import '../../core/network/chat_media_models.dart';
+import '../../core/network/media_content_type.dart';
 import 'direct_message_api.dart';
 
 extension _ChatCancellation on CancelToken {
@@ -24,7 +25,7 @@ class ChatMediaCapabilities {
     required this.enabled,
     this.photoMaxBytes = 8 * 1024 * 1024,
     this.videoMaxBytes = 50 * 1024 * 1024,
-    this.videoMaxSeconds = 30.5,
+    this.videoMaxSeconds = uploadVideoMaxSeconds,
     this.reason,
     this.photosEnabled = false,
     this.videosEnabled = false,
@@ -46,7 +47,8 @@ class ChatMediaCapabilities {
         videoMaxBytes:
             (json['video_max_bytes'] as num?)?.toInt() ?? 50 * 1024 * 1024,
         videoMaxSeconds:
-            (json['video_max_seconds'] as num?)?.toDouble() ?? 30.5,
+            (json['video_max_seconds'] as num?)?.toDouble() ??
+            uploadVideoMaxSeconds,
         reason: json['reason'] as String?,
       );
 }
@@ -242,6 +244,12 @@ class ChatMediaSession {
     required void Function(String) onReservation,
     required void Function(double?) onProgress,
   }) async {
+    if (mediaType == 'video' &&
+        !supportedVideoContainer(file.name, file.mimeType)) {
+      throw StateError(
+        'Choose an MP4, MOV or M4V video. Export other formats as H.264 MP4 first.',
+      );
+    }
     final size = await file.length();
     final caps = await capabilities();
     if (!caps.enabled ||
@@ -332,11 +340,9 @@ class ChatMediaSession {
 }
 
 String _contentType(XFile file, String mediaType) {
+  if (mediaType == 'video') return videoContentType(file.name, file.mimeType);
   if (file.mimeType?.isNotEmpty == true) return file.mimeType!;
   final name = file.name.toLowerCase();
-  if (name.endsWith('.webm')) return 'video/webm';
-  if (name.endsWith('.mov')) return 'video/quicktime';
-  if (mediaType == 'video') return 'video/mp4';
   if (name.endsWith('.png')) return 'image/png';
   if (name.endsWith('.webp')) return 'image/webp';
   if (name.endsWith('.heic')) return 'image/heic';

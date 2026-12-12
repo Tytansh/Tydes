@@ -8,7 +8,7 @@ from fastapi import HTTPException
 
 from app.core.bunny_stream import BunnyFetchRejected, BunnyStreamClient
 from app.core.media_uploads import MediaUploadLedger, UploadReservation, chat_import_deadline
-from app.core.public_video_validation import mp4_bounded_metadata
+from app.core.public_video_validation import MAX_SECONDS, mp4_bounded_metadata
 
 
 MAX_SOCIAL_VIDEO_STORAGE_BYTES = 314 * 1024 * 1024
@@ -48,8 +48,8 @@ def complete_staged_video(row: UploadReservation, storage, ledger: MediaUploadLe
             finally:
                 if reader is not storage and getattr(reader, "_client", None) is not None:
                     reader._client.close()
-            if (duration is None or not math.isfinite(duration) or not 0 < duration <= 30.5):
-                raise ValueError("Videos must be a verifiable MP4/MOV up to 30 seconds long.")
+            if (duration is None or not math.isfinite(duration) or not 0 < duration <= MAX_SECONDS):
+                raise ValueError("Videos must be a verifiable MP4/MOV up to 60 seconds long.")
             source = storage.signed_read_url(row.chat_source_name,
                                             expires_seconds=SOURCE_READ_TTL_SECONDS,
                                             etag=metadata.etag)
@@ -107,7 +107,7 @@ def complete_staged_video(row: UploadReservation, storage, ledger: MediaUploadLe
             or type(video.storage_size) is not int or video.storage_size <= 0):
         raise _processing()
     invalid_duration = (video.length_seconds is None or not math.isfinite(video.length_seconds)
-                        or not 0 < video.length_seconds <= 30.5)
+                        or not 0 < video.length_seconds <= MAX_SECONDS)
     completed = ledger.finish_social_video(row.id, row.user_id, storage_bytes=video.storage_size,
                                            width=None if invalid_duration else video.width,
                                            height=None if invalid_duration else video.height,
@@ -117,5 +117,5 @@ def complete_staged_video(row: UploadReservation, storage, ledger: MediaUploadLe
         # deletion. Original PUT/GET grants must expire before source deletion.
         raise HTTPException(413 if not invalid_duration else 400,
                             "Processed video exceeds the storage budget. Export a smaller video and retry."
-                            if not invalid_duration else "Videos can be up to 30 seconds long.")
+                            if not invalid_duration else "Videos can be up to 60 seconds long.")
     return completed

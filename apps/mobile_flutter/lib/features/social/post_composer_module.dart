@@ -11,6 +11,8 @@ import 'package:video_compress/video_compress.dart';
 import 'package:video_player/video_player.dart';
 
 import '../../core/network/api_models.dart';
+import '../../core/media/video_upload_preparation.dart';
+import '../../core/network/media_content_type.dart';
 import '../../core/network/surf_repository.dart';
 import 'post_composer_shared.dart';
 import 'post_photo_dimensions.dart';
@@ -428,13 +430,21 @@ class _CreatePostPageState extends ConsumerState<_CreatePostPage> {
 
     for (final item in selected) {
       if (_looksLikeVideo(item)) {
+        if (kIsWeb && !supportedVideoContainer(item.name, item.mimeType)) {
+          warnings.add(
+            'Choose an MP4, MOV or M4V video. Export other formats as H.264 MP4 first.',
+          );
+          continue;
+        }
         final durationMilliseconds = await _pickedVideoDurationMilliseconds(
           item,
         );
         if (!mounted) return;
         if (durationMilliseconds != null &&
             durationMilliseconds > _maxPostVideoDurationMilliseconds) {
-          warnings.add('Videos can be up to 30 seconds long.');
+          warnings.add(
+            'Videos can be up to 60 seconds long. Trim this clip and try again.',
+          );
           continue;
         }
         final videoSize = await _pickedVideoSize(item);
@@ -492,54 +502,8 @@ class _CreatePostPageState extends ConsumerState<_CreatePostPage> {
   }
 
   Future<XFile> _videoForUpload(XFile source, int index) async {
-    if (kIsWeb) return source;
-
-    final originalSize = await _pickedVideoSize(source);
-    if (originalSize != null && originalSize <= _maxPostVideoBytes) {
-      return source;
-    }
-
-    _setSubmitStatus(
-      'Compressing video ${index + 1} of ${_media.length}${originalSize == null ? '' : ' (${_formatFileSize(originalSize)})'}...',
-    );
-
-    try {
-      final compressedInfo = await VideoCompress.compressVideo(
-        source.path,
-        quality: VideoQuality.Res1280x720Quality,
-        deleteOrigin: false,
-        includeAudio: true,
-        frameRate: 30,
-      );
-      final compressedPath = compressedInfo?.path;
-      if (compressedPath == null || compressedPath.isEmpty) return source;
-
-      final compressed = XFile(
-        compressedPath,
-        name: _compressedVideoName(source, compressedPath),
-        mimeType: 'video/mp4',
-      );
-      final compressedSize = await _pickedVideoSize(compressed);
-      if (compressedSize == null) return source;
-      if (originalSize != null && compressedSize >= originalSize) {
-        return source;
-      }
-      return compressed;
-    } catch (_) {
-      return source;
-    }
-  }
-
-  String _compressedVideoName(XFile source, String compressedPath) {
-    final sourceName = source.name.trim();
-    if (sourceName.isEmpty) {
-      return File(compressedPath).uri.pathSegments.last;
-    }
-    final dotIndex = sourceName.lastIndexOf('.');
-    final baseName = dotIndex <= 0
-        ? sourceName
-        : sourceName.substring(0, dotIndex);
-    return '${baseName}_compressed.mp4';
+    _setSubmitStatus('Preparing video ${index + 1} of ${_media.length}...');
+    return prepareVideoUpload(source, maxBytes: _maxPostVideoBytes);
   }
 
   Future<XFile?> _createVideoThumbnail(XFile source) async {
@@ -563,7 +527,7 @@ class _CreatePostPageState extends ConsumerState<_CreatePostPage> {
 
   bool _looksLikeVideo(XFile media) {
     final mimeType = media.mimeType?.toLowerCase();
-    if (mimeType != null) return mimeType.startsWith('video/');
+    if (mimeType?.startsWith('video/') == true) return true;
     final path = media.path.toLowerCase();
     final name = media.name.toLowerCase();
     return path.endsWith('.mov') ||
@@ -571,11 +535,15 @@ class _CreatePostPageState extends ConsumerState<_CreatePostPage> {
         path.endsWith('.m4v') ||
         path.endsWith('.avi') ||
         path.endsWith('.webm') ||
+        path.endsWith('.mkv') ||
+        path.endsWith('.3gp') ||
         name.endsWith('.mov') ||
         name.endsWith('.mp4') ||
         name.endsWith('.m4v') ||
         name.endsWith('.avi') ||
-        name.endsWith('.webm');
+        name.endsWith('.webm') ||
+        name.endsWith('.mkv') ||
+        name.endsWith('.3gp');
   }
 
   Future<_PostMediaDraft?> _draftForPickedPhoto(
@@ -2105,7 +2073,7 @@ const _maxPostMediaItems = 3;
 const _maxComposerDrafts = 8;
 const _maxPostPhotoBytes = 15 * 1024 * 1024;
 const _maxPostVideoBytes = 250 * 1024 * 1024;
-const _maxPostVideoDurationMilliseconds = 30500.0;
+const _maxPostVideoDurationMilliseconds = uploadVideoMaxSeconds * 1000;
 String _draftTitle(_ComposerPostDraft draft) {
   return draft.postType == 'surf_plan' ? 'Event draft' : 'Post draft';
 }

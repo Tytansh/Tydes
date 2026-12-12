@@ -338,6 +338,23 @@ Future<void> _decodedImage(WidgetTester tester) async {
   );
 }
 
+Future<void> _decodedViewerImage(WidgetTester tester) async {
+  // Deferred code + access each complete on separate widget frames. Wait for
+  // the actual image to mount before allowing its codec outside the fake clock.
+  for (
+    var frame = 0;
+    frame < 10 && find.byType(Image).evaluate().length < 2;
+    frame++
+  ) {
+    await tester.runAsync(
+      () async => Future<void>.delayed(const Duration(milliseconds: 10)),
+    );
+    await tester.pump(const Duration(milliseconds: 16));
+  }
+  expect(find.byType(Image), findsNWidgets(2));
+  await _decodedImage(tester);
+}
+
 void _expectLetterbox(
   WidgetTester tester,
   Finder image,
@@ -457,6 +474,125 @@ Future<ProviderContainer> _showBubble(
 }
 
 void main() {
+  for (final width in [390.0, 1200.0]) {
+    _mediaWidgetTest(
+      'private viewer fills $width viewport before renewed access completes',
+      (tester) async {
+        final platform = _VideoPlatform(initialize: false);
+        final previous = VideoPlayerPlatform.instance;
+        VideoPlayerPlatform.instance = platform;
+        addTearDown(() => VideoPlayerPlatform.instance = previous);
+        final client = _stubImages(_rasterPhoto(45, 80));
+        final session = _MediaSession()
+          ..videoAccess = true
+          ..videoThumbnail = true;
+        final container = await _showBubble(
+          tester,
+          session,
+          width: width,
+          type: 'video',
+        );
+        await _decodedImage(tester);
+        final previewSize = tester.getSize(find.byType(ChatMediaBubble));
+        expect(platform.sources, isEmpty);
+        container.read(chatMediaApiProvider).clearAccessCache();
+        session.pendingAccess = Completer<Map<String, dynamic>>();
+        await tester.tap(
+          find.descendant(
+            of: find.byType(ChatMediaBubble),
+            matching: find.byType(InkWell),
+          ),
+        );
+        await tester.pump();
+        await tester.pump(const Duration(milliseconds: 250));
+        expect(tester.getSize(find.byType(Dialog)), Size(width, 844));
+        expect(
+          tester.widget<Dialog>(find.byType(Dialog)).backgroundColor,
+          Colors.black,
+        );
+        expect(find.byTooltip('Close media'), findsOneWidget);
+        expect(find.byType(ChatVideoViewer), findsNothing);
+        expect(platform.sources, isEmpty);
+        expect(tester.getSize(find.byType(ChatMediaBubble)), previewSize);
+        session.pendingAccess!.complete({
+          'id': 'private-layout',
+          'media_type': 'video',
+          'url': 'https://private.example.invalid/private-layout.mp4',
+          'thumbnail_url':
+              'https://private.example.invalid/private-layout-thumbnail.png',
+          'expires_at': DateTime.now()
+              .toUtc()
+              .add(const Duration(minutes: 5))
+              .toIso8601String(),
+        });
+        for (var frame = 0; frame < 8; frame++) {
+          await tester.pump();
+        }
+        expect(find.byType(ChatVideoViewer), findsOneWidget);
+        final poster = find.descendant(
+          of: find.byType(ChatVideoViewer),
+          matching: find.byType(Image),
+        );
+        expect(poster, findsOneWidget);
+        expect(tester.widget<Image>(poster).fit, BoxFit.contain);
+        expect(
+          client.requests,
+          hasLength(1),
+          reason: 'Reuse the decoded preview; do not download an extra poster.',
+        );
+        expect(session.accessReads, 2);
+        expect(platform.sources, hasLength(1));
+        expect(platform.playing, isEmpty);
+        expect(
+          find.descendant(
+            of: find.byType(Dialog),
+            matching: find.byType(CircularProgressIndicator),
+          ),
+          findsOneWidget,
+        );
+        await tester.tap(find.byTooltip('Close media'));
+        await tester.pump();
+        await tester.pump(const Duration(milliseconds: 250));
+        expect(find.byType(Dialog), findsNothing);
+        expect(platform.playing, isEmpty);
+        // Disposal cancels the player stream; drain its bounded init timeout.
+        await tester.pump(const Duration(seconds: 21));
+        expect(tester.takeException(), isNull);
+      },
+    );
+  }
+
+  _mediaWidgetTest('private viewer access failure can retry without closing', (
+    tester,
+  ) async {
+    _stubImages(_rasterPhoto(80, 40));
+    final session = _MediaSession();
+    final container = await _showBubble(tester, session);
+    await _decodedImage(tester);
+    container.read(chatMediaApiProvider).clearAccessCache();
+    session.failAccess = true;
+    await tester.tap(
+      find.descendant(
+        of: find.byType(ChatMediaBubble),
+        matching: find.byType(InkWell),
+      ),
+    );
+    await tester.pumpAndSettle();
+    expect(find.byType(Dialog), findsOneWidget);
+    expect(find.text('Reload attachment'), findsOneWidget);
+    session.failAccess = false;
+    await tester.tap(find.text('Reload attachment'));
+    await tester.pump();
+    await tester.pump();
+    await tester.runAsync(
+      () async => Future<void>.delayed(const Duration(milliseconds: 30)),
+    );
+    await tester.pumpAndSettle();
+    expect(find.text('Reload attachment'), findsNothing);
+    expect(find.byType(Image), findsNWidgets(2));
+    expect(tester.takeException(), isNull);
+  });
+
   for (final shape in [
     (80, 45, 'landscape'),
     (45, 80, 'portrait'),
@@ -716,11 +852,7 @@ void main() {
           matching: find.byType(InkWell),
         ),
       );
-      await tester.pump();
-      await tester.runAsync(
-        () async => Future<void>.delayed(const Duration(milliseconds: 30)),
-      );
-      await tester.pumpAndSettle();
+      await _decodedViewerImage(tester);
       expect(tester.takeException(), isNull);
       expect(find.byType(Dialog), findsOneWidget);
       expect(find.byType(Image), findsNWidgets(2));
@@ -778,11 +910,7 @@ void main() {
           matching: find.byType(InkWell),
         ),
       );
-      await tester.pump();
-      await tester.runAsync(
-        () async => Future<void>.delayed(const Duration(milliseconds: 30)),
-      );
-      await tester.pumpAndSettle();
+      await _decodedViewerImage(tester);
       expect(find.byType(Image), findsNWidgets(2));
       replacement = Completer<UserProfile>();
       container.invalidate(meProvider);

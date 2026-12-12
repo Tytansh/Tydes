@@ -161,7 +161,7 @@ def test_completed_dimensions_survive_post_validation_response_and_persisted_rel
 @pytest.mark.parametrize("video,status,ledger_status", [
     (BunnyVideo("video-guid", 2, 18, storage_size=100, encode_progress=100, width=1920, height=1080), 425, "pending"),
     (BunnyVideo("video-guid", 5, 18, storage_size=100, encode_progress=100, width=1920, height=1080), 400, "deletion_pending"),
-    (BunnyVideo("video-guid", 3, 31, storage_size=100, encode_progress=100, width=1920, height=1080), 400, "deletion_pending"),
+    (BunnyVideo("video-guid", 3, 61, storage_size=100, encode_progress=100, width=1920, height=1080), 400, "deletion_pending"),
     (BunnyVideo("video-guid", 3, None, storage_size=100, encode_progress=100, width=1920, height=1080), 400, "deletion_pending"),
 ])
 def test_dimensions_do_not_bypass_video_processing_or_duration_limits(monkeypatch, video, status, ledger_status):

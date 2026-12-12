@@ -9,6 +9,7 @@ import 'package:image_picker/image_picker.dart';
 import '../moderation/content_moderation.dart';
 import '../notifications/remote_push_coordinator.dart';
 import 'api_config.dart';
+import 'media_content_type.dart';
 import 'api_error_message.dart';
 import 'api_models.dart';
 import 'basic_forecast_models.dart';
@@ -1899,14 +1900,12 @@ class SurfRepository {
   }
 
   String _mediaContentType(XFile file, {required String mediaType}) {
+    if (mediaType == 'video') {
+      return videoContentType(file.name, file.mimeType);
+    }
     final provided = file.mimeType?.trim().toLowerCase();
     if (provided != null && provided.isNotEmpty) return provided;
     final name = file.name.toLowerCase();
-    if (mediaType == 'video') {
-      if (name.endsWith('.mov')) return 'video/quicktime';
-      if (name.endsWith('.m4v')) return 'video/x-m4v';
-      return 'video/mp4';
-    }
     if (name.endsWith('.png')) return 'image/png';
     if (name.endsWith('.webp')) return 'image/webp';
     return 'image/jpeg';

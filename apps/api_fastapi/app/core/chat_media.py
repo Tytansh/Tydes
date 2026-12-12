@@ -23,7 +23,11 @@ from app.core import video_validation
 
 PHOTO_MAX_BYTES = 8 * 1024 * 1024
 VIDEO_MAX_BYTES = 50 * 1024 * 1024
-VIDEO_MAX_SECONDS = 30.5
+# Input bytes and provider storage are different: a minute-long private clip
+# can have an original, several <=720p renditions and an MP4 fallback. Reserve
+# the entire bounded storage allowance before any provider ingestion.
+VIDEO_MAX_STORAGE_BYTES = 128 * 1024 * 1024
+VIDEO_MAX_SECONDS = video_validation.MAX_SECONDS
 PHOTO_MAX_EDGE = 8192
 PHOTO_MAX_PIXELS = 32_000_000
 _PHOTO_TYPES = {"image/jpeg": ".jpg", "image/png": ".png", "image/webp": ".webp"}
@@ -109,7 +113,7 @@ def reserve(user: User, scope_type: str, scope_id: str, media_type: str,
         client_ip_hash=hashlib.sha256(client_ip.encode()).hexdigest(), media_type=media_type,
         content_type=content_type, thumbnail_content_type=None,
         # Staging and encoded bytes are both charged by the shared ledger.
-        expected_bytes=size_bytes if media_type == "photo" else VIDEO_MAX_BYTES,
+        expected_bytes=size_bytes if media_type == "photo" else VIDEO_MAX_STORAGE_BYTES,
         expected_thumbnail_bytes=0, pending_name=name, final_name=name,
         pending_thumbnail_name=None, final_thumbnail_name=None,
         public_url="", thumbnail_public_url="", status="pending", created_at=now,
@@ -257,11 +261,11 @@ def complete(user: User, identifier: str) -> dict:
             video = bunny.get_video(row.external_id)
             if video.failed:
                 raise ValueError("Video processing failed.")
-            if video.storage_size is not None and video.storage_size > VIDEO_MAX_BYTES:
+            if video.storage_size is not None and video.storage_size > min(VIDEO_MAX_STORAGE_BYTES, row.expected_bytes):
                 raise ValueError("Processed video exceeds the private attachment storage limit.")
             if video.length_seconds is not None and (not math.isfinite(video.length_seconds)
                     or video.length_seconds > VIDEO_MAX_SECONDS):
-                raise ValueError("Videos must be no longer than 30 seconds.")
+                raise ValueError("Videos must be no longer than 60 seconds.")
             if video.available_resolutions and any(
                     value not in {"240p", "360p", "480p", "720p"}
                     for value in video.available_resolutions):
@@ -273,7 +277,7 @@ def complete(user: User, identifier: str) -> dict:
             if video.status not in {3, 4} or video.encode_progress != 100:
                 return {**result, "status": "processing"}
             if video.length_seconds is not None and video.length_seconds < 0:
-                raise ValueError("Videos must be no longer than 30 seconds.")
+                raise ValueError("Videos must be no longer than 60 seconds.")
             # Provider status/progress, storage totals and MP4 generation are
             # separate updates. Finished transcoding alone cannot make an
             # attachment ready or prove that missing metadata is terminal.

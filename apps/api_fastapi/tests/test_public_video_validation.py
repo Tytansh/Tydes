@@ -39,6 +39,16 @@ def test_generated_h264_with_b_frames_and_edit_list_is_accepted_without_sample_r
     assert checked(clip) == (2.0, (320, 240))
 
 
+def test_one_minute_clip_is_accepted_without_reading_video_samples(tmp_path):
+    assert checked(make_clip(tmp_path / "minute.mp4", seconds=60).read_bytes()) == (60.0, (320, 240))
+
+
+def test_one_minute_policy_is_consistent_across_upload_paths():
+    from app.core import video_validation, chat_media
+    from app.modules.social import router
+    assert validation.MAX_SECONDS == video_validation.MAX_SECONDS == chat_media.VIDEO_MAX_SECONDS == router.MAX_VIDEO_DURATION_SECONDS == 60.5
+
+
 def test_real_opt_in_tool_clip_passes_strict_preflight_without_live_provider_calls():
     from test_verify_protected_media_tool import probe
     data = probe.generate_clip()
@@ -94,7 +104,7 @@ def test_forged_timing_counts_and_sample_bounds_fail_closed(clip, atom):
 
 
 def test_short_forged_mvhd_and_mdhd_cannot_hide_long_sample_timestamps(tmp_path):
-    data = bytearray(make_clip(tmp_path / "long.mp4", seconds=31).read_bytes())
+    data = bytearray(make_clip(tmp_path / "long.mp4", seconds=61).read_bytes())
     for atom in (b"mvhd", b"mdhd"):
         index = data.index(atom)
         scale = int.from_bytes(data[index + 16:index + 20], "big")
