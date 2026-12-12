@@ -5,11 +5,49 @@
 - Physical iPhone 17 Pro / iOS 26.5.1 is paired over USB; Developer Mode enabled.
 - Mac updated from Sequoia 15.5 to 15.8.3. Xcode 16.4 could not mount the
   phone's developer image; Flutter incorrectly reported Developer Mode disabled.
-- Apple Developer's stable Xcode 26.3 Apple-silicon archive is being downloaded.
-  Device-support mounting, signing and installation still need verification.
-- No physical-device frame results have been collected. No 60 FPS claim is made.
+- Apple Developer's stable Xcode 26.3 Apple-silicon archive was installed alongside
+  16.4. Code-signature verification passed and Gatekeeper accepted it as Apple
+  System software. Its iOS platform component was still downloading at build time.
+- User accepted Apple's updated Developer Program agreement and explicitly
+  approved registering this physical phone. Registration completed in the existing
+  team; automatic development signing subsequently succeeded.
+- Profile build compiled using Xcode 16.4's installed SDK and was installed and
+  launched with Xcode 26.3's device tools. This is not an Xcode 26.3 SDK release
+  validation or an App Store archive. The existing app data was not removed.
+- Direct localhost-only USB forwarding connected the opt-in VM service after
+  Flutter automatic attach failed. The phone owner confirmed the native feed
+  was open and Local Network permission was allowed.
 - Preparation checks: focused tool analysis clean; frame-summary tests pass;
   full Flutter regression suite passes (1,313 tests). These are not device results.
+
+## First physical feed baseline — December 12, 2026
+
+Source commit `d669313`, profile-only entry point, actual installed native app on
+iPhone 17 Pro / iOS 26.5.1. The owner was instructed to scroll normally up/down
+through photos/videos until told to stop. No automated gestures or synthetic
+posts were used. Network, thermal state, actual refresh-rate setting and cache
+state were not independently measured; treat this as one baseline, not a
+controlled before/after comparison.
+
+An earlier uncoordinated capture contained only two Flutter frames. The owner
+confirmed they were not scrolling; that idle capture is excluded as a benchmark.
+The coordinated run returned:
+
+| Aggregate | Build work | Raster work |
+| --- | ---: | ---: |
+| p50 | 0.329 ms | 0.906 ms |
+| p95 | 1.262 ms | 1.530 ms |
+| p99 | 3.974 ms | 2.152 ms |
+| Maximum | 9.422 ms | 4.583 ms |
+
+3,319 frame timings over a 31.228942-second window (including the final batch
+drain), not truncated. Zero frames had either stage exceed 16.666 ms; one had
+either stage exceed 8.333 ms. These are stage-budget exceedances, **not measured
+dropped frames or presentation FPS**. Do not divide the count by the window and
+label it screen FPS. Platform-video decode/composition and network delays are
+not certified by this result. No production optimization was shipped based on
+this one capture. Messages, spots/navigation, repeat runs and presentation-level
+tracing remain open.
 
 ## Measurement entry point
 
