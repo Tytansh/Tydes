@@ -49,6 +49,26 @@ not certified by this result. No production optimization was shipped based on
 this one capture. Messages, spots/navigation, repeat runs and presentation-level
 tracing remain open.
 
+## Existing-chat scrolling baseline — December 12, 2026
+
+Same installed profile build as the feed capture. The owner confirmed an existing
+DM chat was ready and was instructed to scroll photos/videos for 30 seconds,
+without sending anything. No chat content, screenshots or attachment URLs were
+collected. Attachment startup latency and perceived smoothness still require the
+owner's report or a separately scoped measurement.
+
+| Aggregate | Build work | Raster work |
+| --- | ---: | ---: |
+| p50 | 0.331 ms | 0.592 ms |
+| p95 | 0.895 ms | 0.880 ms |
+| p99 | 1.729 ms | 1.230 ms |
+| Maximum | 8.082 ms | 2.597 ms |
+
+2,837 frame timings over 31.221581 seconds, not truncated. Zero frames had either
+stage exceed 16.666 ms or 8.333 ms. This is one Flutter stage-work sample, not
+actual presentation FPS, a cold-cache test or proof that message media loads
+quickly. No before/after speedup or production change is claimed.
+
 ## Measurement entry point
 
 `tool/native_performance_profile.dart` wraps the actual TYDES app, not a synthetic
