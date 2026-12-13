@@ -626,48 +626,58 @@ class _PublicProfilePostCard extends StatelessWidget {
               _PublicRepostHeader(label: repostHeader!),
               const SizedBox(height: 10),
             ],
-            Row(
-              children: [
-                TydesProfileAvatar(
-                  size: 40,
-                  displayName: profile.displayName,
-                  imageUrl: profile.avatarUrl,
-                ),
-                const SizedBox(width: 12),
-                Expanded(
-                  child: Column(
-                    crossAxisAlignment: CrossAxisAlignment.start,
-                    children: [
-                      Row(
-                        children: [
-                          Flexible(
-                            child: Text(
-                              profile.displayName,
-                              style: const TextStyle(
-                                fontWeight: FontWeight.w800,
-                              ),
-                              overflow: TextOverflow.ellipsis,
-                            ),
-                          ),
-                          if (profile.premium) ...[
-                            const SizedBox(width: 6),
-                            const Icon(
-                              Icons.verified_rounded,
-                              size: 16,
-                              color: Color(0xFF2AA7A1),
-                            ),
-                          ],
-                        ],
-                      ),
-                      Text(
-                        profile.handle == null || profile.handle!.isEmpty
-                            ? '${post.visibility == 'followers' ? 'Followers' : 'Public'} ${isEvent ? 'event' : 'post'}'
-                            : '@${profile.handle} • ${post.visibility == 'followers' ? 'Followers' : 'Public'} ${isEvent ? 'event' : 'post'}',
-                      ),
-                    ],
+            InkWell(
+              key: ValueKey('profile-post-author-${post.id}'),
+              borderRadius: BorderRadius.circular(12),
+              onTap: repostHeader == null
+                  ? null
+                  : () => context.push(
+                      '/profile/${Uri.encodeComponent(profile.userId)}',
+                      extra: profile,
+                    ),
+              child: Row(
+                children: [
+                  TydesProfileAvatar(
+                    size: 40,
+                    displayName: profile.displayName,
+                    imageUrl: profile.avatarUrl,
                   ),
-                ),
-              ],
+                  const SizedBox(width: 12),
+                  Expanded(
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        Row(
+                          children: [
+                            Flexible(
+                              child: Text(
+                                profile.displayName,
+                                style: const TextStyle(
+                                  fontWeight: FontWeight.w800,
+                                ),
+                                overflow: TextOverflow.ellipsis,
+                              ),
+                            ),
+                            if (profile.premium) ...[
+                              const SizedBox(width: 6),
+                              const Icon(
+                                Icons.verified_rounded,
+                                size: 16,
+                                color: Color(0xFF2AA7A1),
+                              ),
+                            ],
+                          ],
+                        ),
+                        Text(
+                          profile.handle == null || profile.handle!.isEmpty
+                              ? '${post.visibility == 'followers' ? 'Followers' : 'Public'} ${isEvent ? 'event' : 'post'}'
+                              : '@${profile.handle} • ${post.visibility == 'followers' ? 'Followers' : 'Public'} ${isEvent ? 'event' : 'post'}',
+                        ),
+                      ],
+                    ),
+                  ),
+                ],
+              ),
             ),
             if (spot != null) ...[
               const SizedBox(height: 10),

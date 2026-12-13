@@ -1528,6 +1528,13 @@ class _ProfilePostCard extends StatelessWidget {
         ? post.authorAvatarUrl
         : profile.avatarUrl;
     final authorPremium = usePostAuthor ? post.authorPremium : profile.premium;
+    final originalAuthor = PublicProfilePreview(
+      userId: usePostAuthor ? post.userId : profile.id,
+      displayName: authorName,
+      handle: authorHandle,
+      avatarUrl: authorAvatarUrl,
+      premium: authorPremium,
+    );
     final ownsOriginalPost = post.userId == profile.id;
     return Card(
       clipBehavior: Clip.antiAlias,
@@ -1540,53 +1547,63 @@ class _ProfilePostCard extends StatelessWidget {
               _ProfileRepostHeader(label: repostHeader!),
               const SizedBox(height: 10),
             ],
-            Row(
-              children: [
-                TydesProfileAvatar(
-                  size: 40,
-                  displayName: authorName,
-                  imageUrl: authorAvatarUrl,
-                  backgroundColor: Colors.white,
-                  foregroundColor: tydesAvatarForeground,
-                ),
-                const SizedBox(width: 12),
-                Expanded(
-                  child: Column(
-                    crossAxisAlignment: CrossAxisAlignment.start,
-                    children: [
-                      Row(
-                        children: [
-                          Flexible(
-                            child: Text(
-                              authorName,
-                              style: const TextStyle(
-                                fontWeight: FontWeight.w800,
-                              ),
-                              overflow: TextOverflow.ellipsis,
-                            ),
-                          ),
-                          if (authorPremium) ...[
-                            const SizedBox(width: 6),
-                            const Icon(
-                              Icons.verified_rounded,
-                              size: 16,
-                              color: Color(0xFF2AA7A1),
-                            ),
-                          ],
-                        ],
-                      ),
-                      Text(
-                        '@${authorHandle ?? ''} • ${_profileVisibilityLabel(post.visibility)} ${isSurfInvite ? 'event' : 'post'}',
-                      ),
-                    ],
+            InkWell(
+              key: ValueKey('profile-post-author-${post.id}'),
+              borderRadius: BorderRadius.circular(12),
+              onTap: repostHeader == null
+                  ? null
+                  : () => context.push(
+                      '/profile/${Uri.encodeComponent(originalAuthor.userId)}',
+                      extra: originalAuthor,
+                    ),
+              child: Row(
+                children: [
+                  TydesProfileAvatar(
+                    size: 40,
+                    displayName: authorName,
+                    imageUrl: authorAvatarUrl,
+                    backgroundColor: Colors.white,
+                    foregroundColor: tydesAvatarForeground,
                   ),
-                ),
-                SharePostButton(post: post, spot: spot),
-                if (ownsOriginalPost) ...[
-                  const SizedBox(width: 4),
-                  OwnPostMenu(post: post),
+                  const SizedBox(width: 12),
+                  Expanded(
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        Row(
+                          children: [
+                            Flexible(
+                              child: Text(
+                                authorName,
+                                style: const TextStyle(
+                                  fontWeight: FontWeight.w800,
+                                ),
+                                overflow: TextOverflow.ellipsis,
+                              ),
+                            ),
+                            if (authorPremium) ...[
+                              const SizedBox(width: 6),
+                              const Icon(
+                                Icons.verified_rounded,
+                                size: 16,
+                                color: Color(0xFF2AA7A1),
+                              ),
+                            ],
+                          ],
+                        ),
+                        Text(
+                          '@${authorHandle ?? ''} • ${_profileVisibilityLabel(post.visibility)} ${isSurfInvite ? 'event' : 'post'}',
+                        ),
+                      ],
+                    ),
+                  ),
+                  SharePostButton(post: post, spot: spot),
+                  if (ownsOriginalPost) ...[
+                    const SizedBox(width: 4),
+                    OwnPostMenu(post: post),
+                  ],
                 ],
-              ],
+              ),
             ),
             if (spot != null) ...[
               const SizedBox(height: 10),

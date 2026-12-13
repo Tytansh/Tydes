@@ -1,6 +1,7 @@
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:go_router/go_router.dart';
 import 'package:mobile_flutter/core/network/api_models.dart';
 import 'package:mobile_flutter/features/home/home_page.dart';
 import 'package:mobile_flutter/features/settings/settings_page.dart';
@@ -49,6 +50,7 @@ Future<ProviderContainer> _show(
   List<SocialPostModel> posts, {
   List<String> reposts = const [],
   Map<String, DateTime> repostTimes = const {},
+  GoRouter? router,
 }) async {
   tester.view.physicalSize = const Size(390, 844);
   tester.view.devicePixelRatio = 1;
@@ -71,7 +73,9 @@ Future<ProviderContainer> _show(
   await tester.pumpWidget(
     UncontrolledProviderScope(
       container: container,
-      child: const MaterialApp(home: SettingsPage()),
+      child: router == null
+          ? const MaterialApp(home: SettingsPage())
+          : MaterialApp.router(routerConfig: router),
     ),
   );
   await tester.pumpAndSettle();
@@ -79,6 +83,55 @@ Future<ProviderContainer> _show(
 }
 
 void main() {
+  for (final tapAvatar in [false, true]) {
+    testWidgets(
+      'profile repost ${tapAvatar ? 'avatar' : 'name'} opens original author rather than reposter',
+      (tester) async {
+        PublicProfilePreview? opened;
+        final router = GoRouter(
+          routes: [
+            GoRoute(path: '/', builder: (_, _) => const SettingsPage()),
+            GoRoute(
+              path: '/profile/:id',
+              builder: (_, state) {
+                opened = state.extra! as PublicProfilePreview;
+                return Scaffold(
+                  body: Text('Author ${state.pathParameters['id']}'),
+                );
+              },
+            ),
+          ],
+        );
+        addTearDown(router.dispose);
+        await _show(
+          tester,
+          [_post(2, userId: 'original-author')],
+          reposts: ['profile-2'],
+          router: router,
+        );
+        tester.view.physicalSize = const Size(390, 1800);
+        await tester.pumpAndSettle();
+        final header = find.byKey(
+          const ValueKey('profile-post-author-profile-2'),
+        );
+        expect(header, findsOneWidget);
+        await tester.tap(
+          find.descendant(
+            of: header,
+            matching: tapAvatar
+                ? find.byType(TydesProfileAvatar)
+                : find.text('Other Surfer'),
+          ),
+        );
+        await tester.pumpAndSettle();
+        expect(find.text('Author original-author'), findsOneWidget);
+        expect(opened!.userId, 'original-author');
+        expect(opened!.displayName, 'Other Surfer');
+        expect(opened!.handle, 'other');
+        expect(tester.takeException(), isNull);
+      },
+    );
+  }
   testWidgets('profile mounts only nearby media and retains comment drafts', (
     tester,
   ) async {
