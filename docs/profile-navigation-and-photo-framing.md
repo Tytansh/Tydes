@@ -1,0 +1,44 @@
+# Profile and shared-message fixes — December 13, 2026
+
+## Changes
+
+- Gear settings opens an imperative full page with an AppBar Back button on
+  native phone, phone web and desktop web. Edit profile, blocked accounts and
+  legal/support also have page Back buttons; settings no longer relies on a
+  bottom-sheet dismissal gesture. Account/billing/delete safeguards are unchanged.
+- Shared post/event cards navigate to `/post/:postId`, not the author's profile.
+  Shared-event RSVP uses the real authenticated API and shares the feed's RSVP
+  state. Success refreshes event chats and offers the existing Join group chat
+  prompt. Failure does not pretend success. Pending taps are disabled; late
+  responses cannot affect another account. Hosts can open their group-chat prompt
+  without trying to RSVP to their own event.
+- New profile and cover selections open a drag/pinch/scroll crop editor with
+  Reset, Use photo and Back/Cancel. Avatar exports are 500x500 JPEGs (circular
+  display), covers 1600x600 JPEGs, with a separate 800x300 cover thumbnail from the
+  existing uploader. EXIF orientation is applied before positioning, and EXIF/text
+  metadata is removed from the public output. Camera originals are not modified.
+- The editor bounds inputs to 15 MiB, 8192 pixels/edge and 32 megapixels before
+  decoding the selected image. Cropping/image libraries and the settings menu
+  load on demand rather than expanding the initial website bundle.
+
+## Existing photo storage
+
+Profile edits use `uploadPostPhoto`, the same ownership-checked public Cloudflare
+R2 photo pipeline as feed photos. The user profile stores the resulting URL;
+profile/avatar/cover images are not private chat attachments and do not go through
+Bunny. Replacement media is queued for cleanup after the new owned media is
+claimed and the profile saved. Existing photos are not recropped automatically.
+
+## Verification and rollout
+
+Full Flutter regression suite passed at 1337 tests before the final account-race
+test/settings-code extraction. Targeted follow-up passed 11 tests, including
+phone/desktop Back navigation, actual RSVP + chat routing, failure/race behavior,
+generated-image crop pixels and correct avatar/cover output dimensions. Final
+metadata-removal checks, build/CI and rollout are tracked in this chat.
+Initial web budget after deferring Settings: 4648445 raw / 1328030 gzip bytes.
+No personal photos or live event RSVP/message were sent by the agent for tests.
+
+Publication and physical-device verification of these specific changes remain
+pending. The previous video release is live; the owner reported that videos now
+work, without enumerating all formats/durations or measuring startup latency.

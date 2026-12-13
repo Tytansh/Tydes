@@ -12,6 +12,7 @@ import '../../core/network/surf_repository.dart';
 import '../home/home_page.dart';
 import '../social/social_profile.dart';
 import 'settings_page.dart' show socialPostsProvider;
+import 'profile_photo_crop.dart' deferred as photo_crop;
 
 class EditProfileSheet extends ConsumerStatefulWidget {
   const EditProfileSheet({super.key, required this.profile});
@@ -183,10 +184,12 @@ class _EditProfileSheetState extends ConsumerState<EditProfileSheet> {
       requestFullMetadata: false,
     );
     if (picked == null || !mounted) return;
-    final bytes = await picked.readAsBytes();
+    final positioned = await _positionPhoto(picked, cover: false);
+    if (positioned == null || !mounted) return;
+    final bytes = await positioned.readAsBytes();
     if (!mounted) return;
     setState(() {
-      _avatarImage = picked;
+      _avatarImage = positioned;
       _avatarBytes = bytes;
     });
   }
@@ -199,10 +202,12 @@ class _EditProfileSheetState extends ConsumerState<EditProfileSheet> {
       requestFullMetadata: false,
     );
     if (picked == null || !mounted) return;
-    final bytes = await picked.readAsBytes();
+    final positioned = await _positionPhoto(picked, cover: true);
+    if (positioned == null || !mounted) return;
+    final bytes = await positioned.readAsBytes();
     if (!mounted) return;
     setState(() {
-      _coverImage = picked;
+      _coverImage = positioned;
       _coverBytes = bytes;
       _removeCover = false;
     });
@@ -214,6 +219,42 @@ class _EditProfileSheetState extends ConsumerState<EditProfileSheet> {
       _coverBytes = null;
       _removeCover = true;
     });
+  }
+
+  Future<XFile?> _positionPhoto(XFile picked, {required bool cover}) async {
+    try {
+      final bytes = await picked.readAsBytes();
+      await photo_crop.loadLibrary();
+      if (!mounted) return null;
+      final positioned = await Navigator.of(context).push<Uint8List>(
+        MaterialPageRoute(
+          builder: (_) =>
+              photo_crop.ProfilePhotoCropPage(bytes: bytes, cover: cover),
+        ),
+      );
+      if (positioned == null || !mounted) return null;
+      final name =
+          'profile_${cover ? 'cover' : 'avatar'}_${DateTime.now().microsecondsSinceEpoch}.jpg';
+      if (kIsWeb) {
+        return XFile.fromData(positioned, name: name, mimeType: 'image/jpeg');
+      }
+      final directory = await getTemporaryDirectory();
+      final file = await File(
+        '${directory.path}/$name',
+      ).writeAsBytes(positioned, flush: true);
+      return XFile(file.path, mimeType: 'image/jpeg');
+    } catch (_) {
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          const SnackBar(
+            content: Text(
+              'Could not open this photo. Please try another image.',
+            ),
+          ),
+        );
+      }
+      return null;
+    }
   }
 
   Future<XFile> _createProfileThumbnail(XFile source) async {
@@ -298,23 +339,6 @@ class _EditProfileSheetState extends ConsumerState<EditProfileSheet> {
             mainAxisSize: MainAxisSize.min,
             crossAxisAlignment: CrossAxisAlignment.start,
             children: [
-              Center(
-                child: Container(
-                  width: 42,
-                  height: 4,
-                  decoration: BoxDecoration(
-                    color: isDark
-                        ? theme.colorScheme.outlineVariant
-                        : const Color(0xFFD5D0C6),
-                    borderRadius: BorderRadius.circular(999),
-                  ),
-                ),
-              ),
-              const SizedBox(height: 18),
-              Text(
-                'Edit profile',
-                style: Theme.of(context).textTheme.titleLarge,
-              ),
               const SizedBox(height: 16),
               Center(
                 child: Column(

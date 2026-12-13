@@ -16,6 +16,7 @@ import '../home/home_page.dart' show meProvider;
 import 'direct_message_api.dart';
 import 'chat_media_widgets.dart';
 import 'event_chat_controls.dart';
+import 'event_chat_entry.dart';
 import 'inbox_badges.dart';
 import 'social_profile.dart';
 
@@ -108,7 +109,7 @@ final unreadDirectMessageThreadCountProvider = Provider<int>((ref) {
       .fold(0, (count, thread) => count + thread.unreadCount);
 });
 
-final dmSharedEventRsvpProvider = StateProvider<Set<String>>((ref) => {});
+final dmSharedEventRsvpProvider = surfInviteRsvpProvider;
 final dmSocialProfilesProvider = FutureProvider.autoDispose((ref) {
   ref.watch(socialRefreshKeyProvider);
   return ref.watch(surfRepositoryProvider).fetchSocialProfiles();
@@ -2528,7 +2529,7 @@ class _MessageContent extends StatelessWidget {
     final children = <Widget>[];
 
     if (message.sharedPostId != null) {
-      children.add(_SharedPostPreview(message: message));
+      children.add(SharedPostMessagePreview(message: message));
     }
 
     if (message.attachment != null) {
@@ -2611,23 +2612,90 @@ class _MessageContent extends StatelessWidget {
   }
 }
 
-class _SharedPostPreview extends ConsumerWidget {
-  const _SharedPostPreview({required this.message});
+class SharedPostMessagePreview extends ConsumerStatefulWidget {
+  const SharedPostMessagePreview({super.key, required this.message});
 
   final DirectChatMessage message;
 
   @override
-  Widget build(BuildContext context, WidgetRef ref) {
+  ConsumerState<SharedPostMessagePreview> createState() =>
+      _SharedPostPreviewState();
+}
+
+class _SharedPostPreviewState extends ConsumerState<SharedPostMessagePreview> {
+  bool _joining = false;
+
+  Future<void> _toggleRsvp(bool joined) async {
+    final message = widget.message;
+    final id = message.sharedPostId;
+    if (_joining || id == null) return;
+    final owner = ref.read(meProvider).valueOrNull?.id;
+    if (owner != null && owner == widget.message.sharedPostAuthorUserId) {
+      await showEventChatJoinPrompt(
+        context,
+        postId: id,
+        eventTitle: widget.message.sharedPostBody,
+      );
+      return;
+    }
+    final revision = ref.read(accountSessionRevisionProvider);
+    setState(() => _joining = true);
+    try {
+      final result = await ref
+          .read(surfRepositoryProvider)
+          .setEventRsvp(postId: id, joined: !joined);
+      if (!mounted ||
+          widget.message.sharedPostId != id ||
+          ref.read(meProvider).valueOrNull?.id != owner ||
+          ref.read(accountSessionRevisionProvider) != revision) {
+        return;
+      }
+      ref.read(dmSharedEventRsvpProvider.notifier).state = result.rsvpPostIds;
+      ref.invalidate(joinedEventChatsProvider);
+      ref.read(socialRefreshKeyProvider.notifier).state++;
+      if (!joined) {
+        await showEventChatJoinPrompt(
+          context,
+          postId: id,
+          eventTitle: widget.message.sharedPostBody,
+        );
+      }
+    } catch (error) {
+      if (mounted && ref.read(accountSessionRevisionProvider) == revision) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(
+            content: Text(
+              friendlyErrorMessage(
+                error,
+                fallback: 'Could not join this event. Please try again.',
+              ),
+            ),
+          ),
+        );
+      }
+    } finally {
+      if (mounted) setState(() => _joining = false);
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final message = widget.message;
     final scheme = Theme.of(context).colorScheme;
     final mediaUrl = message.sharedPostMediaUrl;
     final isEvent = message.sharedPostType == 'event';
     final eventRsvps = ref.watch(dmSharedEventRsvpProvider);
-    final joined = eventRsvps.contains(message.sharedPostId);
+    final viewer = ref.watch(meProvider).valueOrNull?.id;
+    final joined =
+        eventRsvps.contains(message.sharedPostId) ||
+        (viewer != null && viewer == message.sharedPostAuthorUserId);
 
     return InkWell(
-      onTap: message.sharedPostAuthorUserId == null
+      onTap: message.sharedPostId == null
           ? null
-          : () => _openSharedPostProfile(context, message),
+          : () => context.push(
+              '/post/${Uri.encodeComponent(message.sharedPostId!)}',
+            ),
       borderRadius: BorderRadius.circular(20),
       child: Container(
         width: MediaQuery.sizeOf(context).width * 0.72,
@@ -2763,16 +2831,7 @@ class _SharedPostPreview extends ConsumerWidget {
                   if (isEvent) ...[
                     const SizedBox(height: 12),
                     OutlinedButton.icon(
-                      onPressed: () {
-                        final next = {...eventRsvps};
-                        if (joined) {
-                          next.remove(message.sharedPostId);
-                        } else if (message.sharedPostId != null) {
-                          next.add(message.sharedPostId!);
-                        }
-                        ref.read(dmSharedEventRsvpProvider.notifier).state =
-                            next;
-                      },
+                      onPressed: _joining ? null : () => _toggleRsvp(joined),
                       icon: Icon(
                         joined
                             ? Icons.check_circle_rounded
@@ -2818,21 +2877,6 @@ class _SharedSpotButton extends StatelessWidget {
       ),
     );
   }
-}
-
-void _openSharedPostProfile(BuildContext context, DirectChatMessage message) {
-  final userId = message.sharedPostAuthorUserId;
-  if (userId == null) return;
-  context.push(
-    '/profile/$userId?post=${message.sharedPostId ?? ''}',
-    extra: PublicProfilePreview(
-      userId: userId,
-      displayName: message.sharedPostAuthor ?? 'TYDES surfer',
-      handle: message.sharedPostAuthorHandle,
-      avatarUrl: message.sharedPostAuthorAvatarUrl,
-      premium: message.sharedPostAuthorPremium,
-    ),
-  );
 }
 
 class _MiniFollowButton extends ConsumerWidget {

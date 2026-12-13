@@ -21,6 +21,7 @@ import '../../core/widgets/media_image_dimensions.dart';
 import '../../core/widgets/phone_frosted_chrome.dart';
 import 'direct_messages_page.dart';
 import 'event_chat_entry.dart';
+export 'event_chat_entry.dart' show surfInviteRsvpProvider;
 import 'post_media_zoom.dart';
 import 'post_media_viewer.dart';
 import 'post_composer_feature_page.dart';
@@ -50,7 +51,6 @@ final currentViewerProvider = FutureProvider<UserProfile>(
   (ref) => ref.watch(meProvider.future),
 );
 final videoSoundEnabledProvider = StateProvider<bool>((ref) => false);
-final surfInviteRsvpProvider = StateProvider<Set<String>>((ref) => {});
 final likedPostIdsProvider = StateProvider<Set<String>>((ref) => {});
 final repostedPostIdsProvider = StateProvider<List<String>>((ref) => []);
 final repostActivityTimesProvider = StateProvider<Map<String, DateTime>>(

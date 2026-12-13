@@ -11,7 +11,6 @@ import '../../core/network/api_models.dart';
 import '../../core/network/surf_repository.dart';
 import '../../core/notifications/remote_push_coordinator.dart';
 import '../../core/widgets/feed_refresh_indicator.dart';
-import '../../core/theme/appearance_settings.dart';
 import '../home/home_page.dart';
 import '../alerts/alert_state.dart';
 import '../auth/auth_account_refresh.dart';
@@ -25,6 +24,7 @@ import '../social/scoped_post_pagination.dart';
 import '../spots/spot_detail_page.dart';
 import '../spots/spots_page.dart';
 import 'edit_profile_sheet.dart' deferred as edit_profile;
+import 'profile_settings_menu.dart' deferred as profile_settings;
 
 final profileEditorLoaderProvider = Provider<Future<void> Function()>(
   (ref) => edit_profile.loadLibrary,
@@ -50,6 +50,54 @@ final blockedSocialProfilesProvider = FutureProvider((ref) {
   return ref.watch(surfRepositoryProvider).fetchBlockedSocialProfiles();
 });
 
+Future<void> _openSettingsPage(
+  BuildContext context, {
+  required String title,
+  required Widget child,
+}) async {
+  await Navigator.of(context).push<void>(
+    MaterialPageRoute(
+      settings: RouteSettings(name: 'profile-settings/$title'),
+      builder: (_) => Scaffold(
+        appBar: AppBar(title: Text(title)),
+        body: child,
+      ),
+    ),
+  );
+}
+
+class _SettingsMenuLoader extends StatefulWidget {
+  const _SettingsMenuLoader({required this.builder});
+  final Widget Function() builder;
+  @override
+  State<_SettingsMenuLoader> createState() => _SettingsMenuLoaderState();
+}
+
+class _SettingsMenuLoaderState extends State<_SettingsMenuLoader> {
+  late Future<void> _ready = profile_settings.loadLibrary();
+  @override
+  Widget build(BuildContext context) => FutureBuilder<void>(
+    future: _ready,
+    builder: (context, snapshot) {
+      if (snapshot.hasError) {
+        return Center(
+          child: TextButton.icon(
+            onPressed: () => setState(() {
+              _ready = profile_settings.loadLibrary();
+            }),
+            icon: const Icon(Icons.refresh),
+            label: const Text('Retry loading settings'),
+          ),
+        );
+      }
+      if (snapshot.connectionState != ConnectionState.done) {
+        return const Center(child: CircularProgressIndicator());
+      }
+      return widget.builder();
+    },
+  );
+}
+
 class SettingsPage extends ConsumerWidget {
   const SettingsPage({super.key});
 
@@ -73,204 +121,209 @@ class SettingsPage extends ConsumerWidget {
     WidgetRef ref,
     AsyncValue<UserProfile> me,
   ) async {
-    await showModalBottomSheet<void>(
-      context: context,
-      isScrollControlled: true,
-      builder: (_) => _ProfileSettingsSheet(
-        profile: me.valueOrNull,
-        premium: me.valueOrNull?.premium ?? false,
-        onEditProfile: me.valueOrNull == null
-            ? null
-            : () async {
-                final owner = me.valueOrNull?.id;
-                final sessionRevision = ref.read(
-                  accountSessionRevisionProvider,
-                );
-                Navigator.of(context).pop();
-                try {
-                  await ref.read(profileEditorLoaderProvider)();
-                  // Ensure this importing prefix is loaded too when a test or
-                  // host wraps the preparation future to delay/retry loading.
-                  await edit_profile.loadLibrary();
-                } catch (_) {
-                  if (context.mounted) {
-                    ScaffoldMessenger.of(context).showSnackBar(
-                      const SnackBar(
-                        content: Text(
-                          'Profile editor could not load. Please try again.',
+    await _openSettingsPage(
+      context,
+      title: 'Settings',
+      child: _SettingsMenuLoader(
+        builder: () => profile_settings.ProfileSettingsMenu(
+          profile: me.valueOrNull,
+          premium: me.valueOrNull?.premium ?? false,
+          onEditProfile: me.valueOrNull == null
+              ? null
+              : () async {
+                  final owner = me.valueOrNull?.id;
+                  final sessionRevision = ref.read(
+                    accountSessionRevisionProvider,
+                  );
+                  Navigator.of(context).pop();
+                  try {
+                    await ref.read(profileEditorLoaderProvider)();
+                    // Ensure this importing prefix is loaded too when a test or
+                    // host wraps the preparation future to delay/retry loading.
+                    await edit_profile.loadLibrary();
+                  } catch (_) {
+                    if (context.mounted) {
+                      ScaffoldMessenger.of(context).showSnackBar(
+                        const SnackBar(
+                          content: Text(
+                            'Profile editor could not load. Please try again.',
+                          ),
                         ),
-                      ),
-                    );
+                      );
+                    }
+                    return;
                   }
-                  return;
-                }
-                if (!context.mounted ||
-                    ref.read(accountSessionRevisionProvider) !=
-                        sessionRevision ||
-                    ref.read(meProvider).valueOrNull?.id != owner) {
-                  return;
-                }
-                await showModalBottomSheet<void>(
-                  context: context,
-                  isScrollControlled: true,
-                  builder: (context) =>
-                      edit_profile.EditProfileSheet(profile: me.valueOrNull!),
-                );
-              },
-        onManagePremium: () {
-          Navigator.of(context).pop();
-          context.push('/paywall');
-        },
-        onBlockedUsers: () {
-          Navigator.of(context).pop();
-          _openBlockedUsers(context, ref);
-        },
-        onPushNotifications: () async {
-          // Do not leave the gear sheet under another imperative modal. A
-          // notification tap must reveal its destination rather than this UI.
-          Navigator.of(context).pop();
-          try {
-            await ref.read(remotePushCoordinatorProvider).openSettings(context);
-          } catch (_) {
-            if (context.mounted) {
-              ScaffoldMessenger.of(context).showSnackBar(
-                const SnackBar(
-                  content: Text(
-                    'Push settings could not load. Please try again.',
-                  ),
-                ),
-              );
-            }
-          }
-        },
-        onAdminDashboard:
-            me.valueOrNull?.email.toLowerCase().endsWith('@tydes.io') == true
-            ? () {
-                Navigator.of(context).pop();
-                context.push('/admin');
-              }
-            : null,
-        onLegalSupport: () {
-          Navigator.of(context).pop();
-          _openLegalSupport(context);
-        },
-        onLogout: () async {
-          try {
-            await ref.read(surfRepositoryProvider).logout();
-          } catch (error) {
-            if (context.mounted) {
-              ScaffoldMessenger.of(context).showSnackBar(
-                SnackBar(
-                  content: Text(
-                    friendlyErrorMessage(
-                      error,
-                      fallback:
-                          'Could not sign out securely. Please try again.',
+                  if (!context.mounted ||
+                      ref.read(accountSessionRevisionProvider) !=
+                          sessionRevision ||
+                      ref.read(meProvider).valueOrNull?.id != owner) {
+                    return;
+                  }
+                  await _openSettingsPage(
+                    context,
+                    title: 'Edit profile',
+                    child: edit_profile.EditProfileSheet(
+                      profile: me.valueOrNull!,
+                    ),
+                  );
+                },
+          onManagePremium: () {
+            Navigator.of(context).pop();
+            context.push('/paywall');
+          },
+          onBlockedUsers: () {
+            Navigator.of(context).pop();
+            _openBlockedUsers(context, ref);
+          },
+          onPushNotifications: () async {
+            // Do not leave the gear sheet under another imperative modal. A
+            // notification tap must reveal its destination rather than this UI.
+            Navigator.of(context).pop();
+            try {
+              await ref
+                  .read(remotePushCoordinatorProvider)
+                  .openSettings(context);
+            } catch (_) {
+              if (context.mounted) {
+                ScaffoldMessenger.of(context).showSnackBar(
+                  const SnackBar(
+                    content: Text(
+                      'Push settings could not load. Please try again.',
                     ),
                   ),
-                ),
-              );
+                );
+              }
             }
-            return;
-          }
-          refreshAuthenticatedAccount(ref);
-          await ref.read(revenueCatServiceProvider).logOut();
-          ref.read(inboxForegroundAccountProvider.notifier).state = null;
-          ref.invalidate(inboxUnreadCountsProvider);
-          ref.invalidate(directMessageThreadsProvider);
-          ref.invalidate(chatMediaApiProvider);
-          ref.invalidate(socialNotificationsProvider);
-          ref.invalidate(alertsProvider);
-          ref.invalidate(meProvider);
-          ref.invalidate(dashboardProvider);
-          ref.invalidate(homeAdsProvider);
-          ref.invalidate(spotsProvider);
-          ref.invalidate(spotForecastsBySpotProvider);
-          ref.invalidate(spotCardForecastProvider);
-          ref.invalidate(spotDetailedForecastProvider);
-          ref.invalidate(spotTideProvider);
-          ref.invalidate(spotDetailBundleProvider);
-          if (!context.mounted) return;
-          Navigator.of(context).pop();
-          context.go('/login');
-        },
-        onDeleteAccount: () async {
-          final confirmed = await showDialog<bool>(
-            context: context,
-            builder: (dialogContext) => AlertDialog(
-              title: const Text('Delete account?'),
-              content: const Text(
-                'Permanently delete your TYDES account and its content. You can create a new account with the same email afterward. Cancel any active subscription through Manage subscription or your app store before deleting.',
+          },
+          onAdminDashboard:
+              me.valueOrNull?.email.toLowerCase().endsWith('@tydes.io') == true
+              ? () {
+                  Navigator.of(context).pop();
+                  context.push('/admin');
+                }
+              : null,
+          onLegalSupport: () {
+            Navigator.of(context).pop();
+            _openLegalSupport(context);
+          },
+          onLogout: () async {
+            try {
+              await ref.read(surfRepositoryProvider).logout();
+            } catch (error) {
+              if (context.mounted) {
+                ScaffoldMessenger.of(context).showSnackBar(
+                  SnackBar(
+                    content: Text(
+                      friendlyErrorMessage(
+                        error,
+                        fallback:
+                            'Could not sign out securely. Please try again.',
+                      ),
+                    ),
+                  ),
+                );
+              }
+              return;
+            }
+            refreshAuthenticatedAccount(ref);
+            await ref.read(revenueCatServiceProvider).logOut();
+            ref.read(inboxForegroundAccountProvider.notifier).state = null;
+            ref.invalidate(inboxUnreadCountsProvider);
+            ref.invalidate(directMessageThreadsProvider);
+            ref.invalidate(chatMediaApiProvider);
+            ref.invalidate(socialNotificationsProvider);
+            ref.invalidate(alertsProvider);
+            ref.invalidate(meProvider);
+            ref.invalidate(dashboardProvider);
+            ref.invalidate(homeAdsProvider);
+            ref.invalidate(spotsProvider);
+            ref.invalidate(spotForecastsBySpotProvider);
+            ref.invalidate(spotCardForecastProvider);
+            ref.invalidate(spotDetailedForecastProvider);
+            ref.invalidate(spotTideProvider);
+            ref.invalidate(spotDetailBundleProvider);
+            if (!context.mounted) return;
+            Navigator.of(context).pop();
+            context.go('/login');
+          },
+          onDeleteAccount: () async {
+            final confirmed = await showDialog<bool>(
+              context: context,
+              builder: (dialogContext) => AlertDialog(
+                title: const Text('Delete account?'),
+                content: const Text(
+                  'Permanently delete your TYDES account and its content. You can create a new account with the same email afterward. Cancel any active subscription through Manage subscription or your app store before deleting.',
+                ),
+                actions: [
+                  TextButton(
+                    onPressed: () => Navigator.of(dialogContext).pop(false),
+                    child: const Text('Cancel'),
+                  ),
+                  FilledButton(
+                    style: FilledButton.styleFrom(
+                      backgroundColor: const Color(0xFFB3261E),
+                      foregroundColor: Colors.white,
+                    ),
+                    onPressed: () => Navigator.of(dialogContext).pop(true),
+                    child: const Text('Delete'),
+                  ),
+                ],
               ),
-              actions: [
-                TextButton(
-                  onPressed: () => Navigator.of(dialogContext).pop(false),
-                  child: const Text('Cancel'),
-                ),
-                FilledButton(
-                  style: FilledButton.styleFrom(
-                    backgroundColor: const Color(0xFFB3261E),
-                    foregroundColor: Colors.white,
+            );
+            if (confirmed != true) return;
+            try {
+              await ref.read(surfRepositoryProvider).deleteAccount();
+            } catch (error) {
+              if (context.mounted) {
+                ScaffoldMessenger.of(context).showSnackBar(
+                  SnackBar(
+                    content: Text(
+                      error.toString().replaceFirst('Bad state: ', ''),
+                    ),
                   ),
-                  onPressed: () => Navigator.of(dialogContext).pop(true),
-                  child: const Text('Delete'),
-                ),
-              ],
-            ),
-          );
-          if (confirmed != true) return;
-          try {
-            await ref.read(surfRepositoryProvider).deleteAccount();
-          } catch (error) {
-            if (context.mounted) {
-              ScaffoldMessenger.of(context).showSnackBar(
-                SnackBar(
-                  content: Text(
-                    error.toString().replaceFirst('Bad state: ', ''),
-                  ),
-                ),
-              );
+                );
+              }
+              return;
             }
-            return;
-          }
-          await ref.read(revenueCatServiceProvider).logOut();
-          refreshAuthenticatedAccount(ref);
-          ref.read(inboxForegroundAccountProvider.notifier).state = null;
-          ref.invalidate(inboxUnreadCountsProvider);
-          ref.invalidate(directMessageThreadsProvider);
-          ref.invalidate(chatMediaApiProvider);
-          ref.invalidate(socialNotificationsProvider);
-          ref.invalidate(alertsProvider);
-          ref.invalidate(meProvider);
-          ref.invalidate(dashboardProvider);
-          ref.invalidate(homeAdsProvider);
-          ref.invalidate(spotsProvider);
-          ref.invalidate(spotForecastsBySpotProvider);
-          ref.invalidate(spotCardForecastProvider);
-          ref.invalidate(spotDetailedForecastProvider);
-          ref.invalidate(spotTideProvider);
-          ref.invalidate(spotDetailBundleProvider);
-          if (!context.mounted) return;
-          Navigator.of(context).pop();
-          context.go('/login');
-        },
+            await ref.read(revenueCatServiceProvider).logOut();
+            refreshAuthenticatedAccount(ref);
+            ref.read(inboxForegroundAccountProvider.notifier).state = null;
+            ref.invalidate(inboxUnreadCountsProvider);
+            ref.invalidate(directMessageThreadsProvider);
+            ref.invalidate(chatMediaApiProvider);
+            ref.invalidate(socialNotificationsProvider);
+            ref.invalidate(alertsProvider);
+            ref.invalidate(meProvider);
+            ref.invalidate(dashboardProvider);
+            ref.invalidate(homeAdsProvider);
+            ref.invalidate(spotsProvider);
+            ref.invalidate(spotForecastsBySpotProvider);
+            ref.invalidate(spotCardForecastProvider);
+            ref.invalidate(spotDetailedForecastProvider);
+            ref.invalidate(spotTideProvider);
+            ref.invalidate(spotDetailBundleProvider);
+            if (!context.mounted) return;
+            Navigator.of(context).pop();
+            context.go('/login');
+          },
+        ),
       ),
     );
   }
 
   Future<void> _openBlockedUsers(BuildContext context, WidgetRef ref) async {
-    await showModalBottomSheet<void>(
-      context: context,
-      isScrollControlled: true,
-      builder: (context) => const _BlockedUsersSheet(),
+    await _openSettingsPage(
+      context,
+      title: 'Blocked surfers',
+      child: const _BlockedUsersSheet(),
     );
   }
 
   Future<void> _openLegalSupport(BuildContext context) async {
-    await showModalBottomSheet<void>(
-      context: context,
-      isScrollControlled: true,
-      builder: (context) => const _LegalSupportSheet(),
+    await _openSettingsPage(
+      context,
+      title: 'Legal & support',
+      child: const _LegalSupportSheet(),
     );
   }
 
@@ -915,149 +968,6 @@ String? _handleFromName(String? name) {
   return name.toLowerCase().replaceAll(RegExp(r'[^a-z0-9]+'), '');
 }
 
-class _ProfileSettingsSheet extends StatelessWidget {
-  const _ProfileSettingsSheet({
-    required this.profile,
-    required this.premium,
-    required this.onEditProfile,
-    required this.onManagePremium,
-    required this.onBlockedUsers,
-    required this.onPushNotifications,
-    required this.onAdminDashboard,
-    required this.onLegalSupport,
-    required this.onLogout,
-    required this.onDeleteAccount,
-  });
-
-  final UserProfile? profile;
-  final bool premium;
-  final VoidCallback? onEditProfile;
-  final VoidCallback onManagePremium;
-  final VoidCallback onBlockedUsers;
-  final VoidCallback onPushNotifications;
-  final VoidCallback? onAdminDashboard;
-  final VoidCallback onLegalSupport;
-  final VoidCallback onLogout;
-  final VoidCallback onDeleteAccount;
-
-  @override
-  Widget build(BuildContext context) {
-    return SafeArea(
-      child: Padding(
-        padding: const EdgeInsets.fromLTRB(20, 12, 20, 24),
-        child: SingleChildScrollView(
-          child: Column(
-            mainAxisSize: MainAxisSize.min,
-            crossAxisAlignment: CrossAxisAlignment.start,
-            children: [
-              Center(
-                child: Container(
-                  width: 42,
-                  height: 4,
-                  decoration: BoxDecoration(
-                    color: const Color(0xFFD5D0C6),
-                    borderRadius: BorderRadius.circular(999),
-                  ),
-                ),
-              ),
-              const SizedBox(height: 18),
-              Text(
-                'Profile settings',
-                style: Theme.of(context).textTheme.titleLarge,
-              ),
-              const SizedBox(height: 14),
-              if (profile != null) ...[
-                ListTile(
-                  contentPadding: EdgeInsets.zero,
-                  leading: const Icon(Icons.edit_outlined),
-                  title: const Text('Edit profile'),
-                  subtitle: Text('@${profile!.handle}'),
-                  trailing: const Icon(Icons.chevron_right),
-                  onTap: onEditProfile,
-                ),
-                const Divider(),
-              ],
-              ListTile(
-                contentPadding: EdgeInsets.zero,
-                leading: Icon(
-                  premium ? Icons.verified : Icons.workspace_premium_outlined,
-                ),
-                title: Text(premium ? 'Premium active' : 'Manage premium'),
-                subtitle: const Text('Forecast access and future upgrades'),
-                trailing: const Icon(Icons.chevron_right),
-                onTap: onManagePremium,
-              ),
-              const Divider(),
-              const AppearanceSettingsTile(contentPadding: EdgeInsets.zero),
-              const Divider(),
-              ListTile(
-                key: const ValueKey('push-notifications-settings'),
-                contentPadding: EdgeInsets.zero,
-                leading: const Icon(Icons.notifications_outlined),
-                title: const Text('Push notifications'),
-                subtitle: const Text('Surf alerts when TYDES is closed'),
-                trailing: const Icon(Icons.chevron_right),
-                onTap: onPushNotifications,
-              ),
-              const Divider(),
-              ListTile(
-                contentPadding: EdgeInsets.zero,
-                leading: const Icon(Icons.block_outlined),
-                title: const Text('Blocked surfers'),
-                subtitle: const Text('View or unblock accounts'),
-                trailing: const Icon(Icons.chevron_right),
-                onTap: onBlockedUsers,
-              ),
-              const Divider(),
-              if (onAdminDashboard != null) ...[
-                ListTile(
-                  contentPadding: EdgeInsets.zero,
-                  leading: const Icon(Icons.admin_panel_settings_outlined),
-                  title: const Text('Admin dashboard'),
-                  subtitle: const Text('View registered TYDES accounts'),
-                  trailing: const Icon(Icons.chevron_right),
-                  onTap: onAdminDashboard,
-                ),
-                const Divider(),
-              ],
-              ListTile(
-                contentPadding: EdgeInsets.zero,
-                leading: const Icon(Icons.policy_outlined),
-                title: const Text('Legal & support'),
-                subtitle: const Text('Privacy, terms, safety, and contact'),
-                trailing: const Icon(Icons.chevron_right),
-                onTap: onLegalSupport,
-              ),
-              const Divider(),
-              ListTile(
-                contentPadding: EdgeInsets.zero,
-                leading: const Icon(Icons.logout),
-                title: const Text('Log out'),
-                subtitle: const Text('Sign in with a different account'),
-                onTap: onLogout,
-              ),
-              const Divider(),
-              ListTile(
-                contentPadding: EdgeInsets.zero,
-                leading: Icon(
-                  Icons.delete_forever_outlined,
-                  color: Theme.of(context).colorScheme.error,
-                ),
-                title: Text(
-                  'Delete account',
-                  style: TextStyle(color: Theme.of(context).colorScheme.error),
-                ),
-                subtitle: const Text('Permanently delete your account'),
-                onTap: onDeleteAccount,
-              ),
-            ],
-          ),
-        ),
-      ),
-    );
-  }
-}
-
 class _LegalSupportSheet extends StatelessWidget {
   const _LegalSupportSheet();
 
@@ -1070,19 +980,6 @@ class _LegalSupportSheet extends StatelessWidget {
         child: ListView(
           shrinkWrap: true,
           children: [
-            Center(
-              child: Container(
-                width: 42,
-                height: 4,
-                decoration: BoxDecoration(
-                  color: theme.brightness == Brightness.dark
-                      ? theme.colorScheme.outlineVariant
-                      : const Color(0xFFD5D0C6),
-                  borderRadius: BorderRadius.circular(999),
-                ),
-              ),
-            ),
-            const SizedBox(height: 18),
             Text('Legal & support', style: theme.textTheme.titleLarge),
             const SizedBox(height: 14),
             _LegalSupportTile(
@@ -1202,19 +1099,6 @@ class _BlockedUsersSheet extends ConsumerWidget {
           mainAxisSize: MainAxisSize.min,
           crossAxisAlignment: CrossAxisAlignment.start,
           children: [
-            Center(
-              child: Container(
-                width: 42,
-                height: 4,
-                decoration: BoxDecoration(
-                  color: theme.brightness == Brightness.dark
-                      ? theme.colorScheme.outlineVariant
-                      : const Color(0xFFD5D0C6),
-                  borderRadius: BorderRadius.circular(999),
-                ),
-              ),
-            ),
-            const SizedBox(height: 18),
             Text('Blocked surfers', style: theme.textTheme.titleLarge),
             const SizedBox(height: 6),
             Text(

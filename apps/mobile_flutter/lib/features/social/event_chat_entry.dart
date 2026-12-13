@@ -4,6 +4,11 @@ import 'package:go_router/go_router.dart';
 import '../../core/network/api_models.dart';
 import '../../core/network/surf_repository.dart';
 
+final surfInviteRsvpProvider = StateProvider<Set<String>>((ref) {
+  ref.watch(accountSessionRevisionProvider);
+  return {};
+});
+
 final eventChatAttendeesProvider = FutureProvider.autoDispose
     .family<List<EventAttendeeModel>, String>((ref, postId) {
       ref.watch(socialRefreshKeyProvider);

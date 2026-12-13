@@ -59,7 +59,9 @@ physical camera upload compatibility or an App Store/Xcode 26 release build.
 
 The signed profile build was installed on the owner's reconnected iPhone without
 uninstalling the app and subsequently launched again on December 13. Actual
-camera-video sending and playback confirmation from the owner remain pending.
+camera-video sending/playback was subsequently reported working by the owner on
+December 13 ("seems like all videos work"). This is user confirmation, not an
+exhaustive codec/duration matrix or a measured startup-latency result.
 
 Source `26c5a9dd6ed66f3c2760aa82e37ac2157eb18115` passed GitHub verification run
 `48975707836` (both API/database and Flutter jobs) before promotion to `main`.

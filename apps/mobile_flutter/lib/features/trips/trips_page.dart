@@ -10,7 +10,6 @@ import '../../core/network/surf_repository.dart';
 import '../home/home_page.dart';
 import '../social/direct_messages_page.dart';
 import '../social/event_chat_entry.dart';
-import '../social/social_feed.dart' show surfInviteRsvpProvider;
 import '../social/scoped_post_pagination.dart';
 
 // Keep the established light styling, while letting the travel surfaces and
