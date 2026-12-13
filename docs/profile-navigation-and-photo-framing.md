@@ -87,3 +87,28 @@ both jobs. Sites version 156, source
 `appgdep_6b1e31ec216881919f71914b17b976ec`. The signed profile build was installed
 and launched on the connected iPhone without uninstalling the app; owner tap
 confirmation remains pending.
+
+## Post controls and attachment labels — December 13, 2026
+
+Source `78801c2` (including `3313246` and the event-layout regression follow-up)
+uses an envelope for the public-profile DM action. Post/event sharing now lives
+in the shared engagement row on feed, profile and detail cards, rather than being
+conditional on a location row. Own-profile header duplicates were removed.
+The share target is at least 44px; Following and location controls wrap below the
+feed author header, and the comment composer has more separation from actions.
+Event join/attendee controls stack on narrow or larger-text layouts; attendee
+counts can wrap without overflowing. Media aspect/layout policies are unchanged.
+
+Message draft previews show Photo attached / Video attached instead of generated
+picker filenames, retaining previews, progress, cancellation and retry behavior.
+Analysis, focused UI/privacy/RSVP tests, phone-to-desktop layout checks, and full
+release workflow `49077532572` passed. Source was promoted to main. The signed
+profile app was installed and launched on the connected physical iPhone without
+uninstalling or clearing data; owner visual confirmation is still pending.
+
+Sites version 158, source `62d5d153af0a32fa6b2fd48f061007643606df98`, deployed
+successfully as `appgdep_6b1e40bd7e148191b8905b3fb41d1c48`, preserving the public
+audience and tydes.io domain. Initial JS: 4649353 raw / 1328456 gzip bytes, within
+the unchanged release budget. Version 157 was saved but never deployed; version
+158 includes the final event-card layout fixes. No personal messages, posts,
+uploads or event joins were sent for verification.
