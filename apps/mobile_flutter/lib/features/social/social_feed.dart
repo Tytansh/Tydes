@@ -4042,13 +4042,16 @@ class SurfInviteActions extends ConsumerWidget {
                   ],
                 ),
               ),
-              const Spacer(),
+              const SizedBox(width: 12),
               if (count > 0)
-                Text(
-                  '$count ${count == 1 ? 'surfer' : 'surfers'} in',
-                  style: TextStyle(
-                    color: scheme.onSurfaceVariant,
-                    fontWeight: FontWeight.w700,
+                Expanded(
+                  child: Text(
+                    '$count ${count == 1 ? 'surfer' : 'surfers'} in',
+                    textAlign: TextAlign.end,
+                    style: TextStyle(
+                      color: scheme.onSurfaceVariant,
+                      fontWeight: FontWeight.w700,
+                    ),
                   ),
                 ),
             ],
@@ -4063,45 +4066,58 @@ class SurfInviteActions extends ConsumerWidget {
             ),
           ],
           const SizedBox(height: 12),
-          Row(
-            children: [
-              Expanded(
-                child: FilledButton.tonalIcon(
-                  onPressed: isHost
-                      ? null
-                      : () {
-                          unawaited(
-                            _toggleEventRsvp(
-                              context: context,
-                              ref: ref,
-                              post: post,
-                              joinedInviteIds: joinedInviteIds,
-                              joined: joined,
-                            ),
-                          );
-                        },
-                  icon: Icon(
-                    joined
-                        ? Icons.check_circle_rounded
-                        : Icons.waving_hand_outlined,
+          LayoutBuilder(
+            builder: (context, constraints) {
+              final stacked =
+                  constraints.maxWidth <
+                  320 * MediaQuery.textScalerOf(context).scale(1);
+              final buttonWidth = stacked
+                  ? constraints.maxWidth
+                  : (constraints.maxWidth - 12) / 2;
+              return Wrap(
+                spacing: 12,
+                runSpacing: 10,
+                children: [
+                  SizedBox(
+                    width: buttonWidth,
+                    child: FilledButton.tonalIcon(
+                      onPressed: isHost
+                          ? null
+                          : () {
+                              unawaited(
+                                _toggleEventRsvp(
+                                  context: context,
+                                  ref: ref,
+                                  post: post,
+                                  joinedInviteIds: joinedInviteIds,
+                                  joined: joined,
+                                ),
+                              );
+                            },
+                      icon: Icon(
+                        joined
+                            ? Icons.check_circle_rounded
+                            : Icons.waving_hand_outlined,
+                      ),
+                      label: Text(joined ? 'You’re in' : 'I’m in'),
+                    ),
                   ),
-                  label: Text(joined ? 'You’re in' : 'I’m in'),
-                ),
-              ),
-              const SizedBox(width: 10),
-              Expanded(
-                child: OutlinedButton.icon(
-                  onPressed: () => _showEventGoingSheet(
-                    context: context,
-                    post: post,
-                    currentViewer: currentViewer,
-                    joined: joined,
+                  SizedBox(
+                    width: buttonWidth,
+                    child: OutlinedButton.icon(
+                      onPressed: () => _showEventGoingSheet(
+                        context: context,
+                        post: post,
+                        currentViewer: currentViewer,
+                        joined: joined,
+                      ),
+                      icon: const Icon(Icons.people_outline),
+                      label: const Text('Who’s going'),
+                    ),
                   ),
-                  icon: const Icon(Icons.people_outline),
-                  label: const Text('Who’s going'),
-                ),
-              ),
-            ],
+                ],
+              );
+            },
           ),
         ],
       ),
