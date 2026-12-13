@@ -73,3 +73,17 @@ passed both jobs. Sites version 155, source
 `appgdep_6b1e2e89df108191880025a208acbc53`. The updated signed profile build was
 installed and launched after the owner reconnected/unlocked the phone. Actual
 photo rendering on the owner's phone remains for owner confirmation.
+
+## Repost author links — December 13, 2026
+
+Profile repost headers previously displayed the original author's details without
+a navigation action. Source `05b33bd` links the author header (name/avatar) to
+that original user's profile, with the matching preview data, on own and public
+profile reposts. It does not change repost ownership, media or engagement state.
+Analysis and 13 focused profile tests passed, including actual name/avatar taps
+and original-author ID/preview assertions. Release workflow `49073118776` passed
+both jobs. Sites version 156, source
+`64f3b8ba2db68e9c7ec3b664ce597bba78210a23`, deployed successfully as
+`appgdep_6b1e31ec216881919f71914b17b976ec`. The signed profile build was installed
+and launched on the connected iPhone without uninstalling the app; owner tap
+confirmation remains pending.
