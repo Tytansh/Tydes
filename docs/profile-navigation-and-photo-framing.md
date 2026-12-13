@@ -39,6 +39,24 @@ metadata-removal checks, build/CI and rollout are tracked in this chat.
 Initial web budget after deferring Settings: 4648445 raw / 1328030 gzip bytes.
 No personal photos or live event RSVP/message were sent by the agent for tests.
 
-Publication and physical-device verification of these specific changes remain
-pending. The previous video release is live; the owner reported that videos now
-work, without enumerating all formats/durations or measuring startup latency.
+## Published and installed — December 13, 2026
+
+Source `95cc4aa` passed release workflow `49070253504` (API/Postgres workload,
+Flutter analysis/tests, push/bootstrap checks and web release budget) and was
+promoted to main. The backend implementation did not change for this feature.
+
+Sites version 154, source `996e84ce36a8dbc43ac8fa196c1163c2ad5f26ba`, deployed
+successfully as `appgdep_6b1e2ad42c388191a8e7a1e230feb86b`, preserving the public
+audience and existing custom domain. Final initial JS budget: 4648445 raw /
+1328080 gzip bytes. Deployment URL:
+`https://tydes-surf-travel.tytaneth.chatgpt.site` (custom domain tydes.io).
+
+The signed profile build compiled with the same Xcode 16.4 SDK as the baseline.
+An initial install found the device unavailable. After the owner reconnected and
+unlocked it, the normal update installed successfully using Xcode 26.3 device
+tools, without uninstalling or clearing app data. Owner confirmation of the new
+Settings, event-card and photo-framing UX remains pending; no personal photo or
+real event membership was changed by the agent for verification.
+
+The previous video release is live; the owner reported that videos now work,
+without enumerating all formats/durations or measuring startup latency.
