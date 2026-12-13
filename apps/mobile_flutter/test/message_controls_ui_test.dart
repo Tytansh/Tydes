@@ -55,6 +55,7 @@ class _Fixture {
   final memory = MemorySessions();
   late final DirectMessageApi api;
   bool muted = false, deleted = false, fail = false;
+  String? avatarUrl;
   int changes = 0, deletes = 0;
   Completer<ResponseBody>? deleteGate, pollGate;
   Map<String, dynamic> snapshot({bool full = true}) => {
@@ -64,6 +65,7 @@ class _Fixture {
     'peer_user_id': 'bob',
     'peer_name': 'Bob',
     'peer_handle': 'bob',
+    'peer_avatar_url': avatarUrl,
     'preview': 'Surf tomorrow',
     'updated_at': '2020-01-01T00:00:00Z',
     'request_accepted': true,
@@ -117,6 +119,42 @@ class _Fixture {
 }
 
 void main() {
+  testWidgets('inbox and opened chat display the peer profile-photo URL', (
+    tester,
+  ) async {
+    const url = 'https://avatars.fixture.invalid/bob.jpg';
+    final fixture = _Fixture()..avatarUrl = url;
+    await fixture.mount(tester);
+    final inboxAvatar = tester
+        .widgetList<TydesProfileAvatar>(find.byType(TydesProfileAvatar))
+        .singleWhere((avatar) => avatar.displayName == 'Bob');
+    expect(inboxAvatar.imageUrl, url);
+    expect(inboxAvatar.size, 58);
+    await tester.tap(find.text('Bob'));
+    await tester.pumpAndSettle();
+    final headerAvatar = tester
+        .widgetList<TydesProfileAvatar>(
+          find.descendant(
+            of: find.byType(AppBar),
+            matching: find.byType(TydesProfileAvatar),
+          ),
+        )
+        .single;
+    expect(headerAvatar.imageUrl, url);
+    expect(headerAvatar.size, 40);
+    expect(tester.takeException(), isNull);
+  });
+
+  testWidgets('a missing peer photo keeps the profile initial fallback', (
+    tester,
+  ) async {
+    await _Fixture().mount(tester);
+    final avatar = tester
+        .widgetList<TydesProfileAvatar>(find.byType(TydesProfileAvatar))
+        .singleWhere((avatar) => avatar.displayName == 'Bob');
+    expect(avatar.imageUrl, isNull);
+    expect(find.text('B'), findsOneWidget);
+  });
   testWidgets(
     'Primary and Requests stay above event chats including event errors/search',
     (tester) async {

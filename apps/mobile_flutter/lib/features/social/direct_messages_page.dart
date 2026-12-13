@@ -3129,17 +3129,10 @@ class _ThreadAvatar extends StatelessWidget {
     return Stack(
       clipBehavior: Clip.none,
       children: [
-        CircleAvatar(
-          radius: radius,
-          backgroundColor: tydesAvatarBackground,
-          child: Text(
-            thread.initial,
-            style: TextStyle(
-              color: tydesAvatarForeground,
-              fontWeight: FontWeight.w900,
-              fontSize: radius * 0.72,
-            ),
-          ),
+        TydesProfileAvatar(
+          size: radius * 2,
+          displayName: thread.name,
+          imageUrl: thread.avatarUrl,
         ),
         if (thread.online)
           Positioned(
