@@ -27,7 +27,7 @@ final _post = SocialPostModel.fromJson({
 });
 
 void main() {
-  for (final kind in ['general', 'surf_invite']) {
+  for (final kind in ['general', 'surf_plan', 'looking_for_buddy']) {
     testWidgets('other $kind without a spot has an accessible share action', (
       tester,
     ) async {
