@@ -1597,7 +1597,6 @@ class _ProfilePostCard extends StatelessWidget {
                       ],
                     ),
                   ),
-                  SharePostButton(post: post, spot: spot),
                   if (ownsOriginalPost) ...[
                     const SizedBox(width: 4),
                     OwnPostMenu(post: post),
@@ -1624,7 +1623,7 @@ class _ProfilePostCard extends StatelessWidget {
               SurfInviteActions(post: post, spot: spot),
             ],
             const SizedBox(height: 12),
-            PostEngagementBar(post: post),
+            PostEngagementBar(post: post, spot: spot),
           ],
         ),
       ),

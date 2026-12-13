@@ -351,7 +351,9 @@ class _ChatMessageComposerState extends ConsumerState<ChatMessageComposer> {
                       crossAxisAlignment: CrossAxisAlignment.start,
                       children: [
                         Text(
-                          _file!.name,
+                          _type == 'video'
+                              ? 'Video attached'
+                              : 'Photo attached',
                           maxLines: 1,
                           overflow: TextOverflow.ellipsis,
                         ),

@@ -27,6 +27,46 @@ final _post = SocialPostModel.fromJson({
 });
 
 void main() {
+  for (final kind in ['general', 'surf_invite']) {
+    testWidgets('other $kind without a spot has an accessible share action', (
+      tester,
+    ) async {
+      tester.view.devicePixelRatio = 1;
+      tester.view.physicalSize = const Size(320, 1800);
+      addTearDown(tester.view.resetPhysicalSize);
+      addTearDown(tester.view.resetDevicePixelRatio);
+      final post = SocialPostModel.fromJson({
+        'id': 'other-$kind',
+        'created_at': '2026-11-19T00:00:00Z',
+        'body': 'A post without a selected location.',
+        'user_id': 'other-surfer',
+        'author_name': 'A surfer with a long display name',
+        'author_handle': 'long_handle',
+        'post_type': kind,
+        'visibility': 'followers',
+        'media': [],
+      });
+      await tester.pumpWidget(
+        ProviderScope(
+          overrides: [
+            meProvider.overrideWith((_) async => DemoSeed.me),
+            travelFeedPostsProvider.overrideWith((_) async => [post]),
+            travelFeedSpotsProvider.overrideWith((_) async => []),
+            socialRelationshipHydrationProvider.overrideWith((_) async {}),
+          ],
+          child: const MaterialApp(home: HomePage()),
+        ),
+      );
+      await tester.pumpAndSettle();
+      expect(find.byType(SharePostButton), findsOneWidget);
+      expect(
+        tester.getSize(find.byType(SharePostButton)).height,
+        greaterThanOrEqualTo(44),
+      );
+      expect(tester.takeException(), isNull);
+      await tester.pumpWidget(const SizedBox.shrink());
+    });
+  }
   for (final width in [320.0, 390.0, 430.0, 599.0, 600.0, 800.0, 1400.0]) {
     testWidgets('feed media fills phones, not desktop at width $width', (
       tester,
@@ -48,6 +88,9 @@ void main() {
       );
       await tester.pumpAndSettle();
       expect(find.byType(PageView), findsOneWidget);
+      // Sharing must not depend on a spot/location row, including own posts.
+      expect(find.byType(SharePostButton), findsOneWidget);
+      expect(find.byTooltip('Share post or event'), findsOneWidget);
       final media = tester.getRect(find.byType(PageView));
       final card = tester.getRect(
         find.ancestor(of: find.byType(PageView), matching: find.byType(Card)),

@@ -93,7 +93,7 @@ class PublicProfilePage extends ConsumerWidget {
             IconButton(
               onPressed: () =>
                   _openProfileDirectMessage(context, headerProfile),
-              icon: const Icon(Icons.send_rounded),
+              icon: const Icon(Icons.mail_outline_rounded),
               tooltip: 'Message',
             ),
           if (headerProfile != null && headerIsMe != true)
@@ -698,7 +698,7 @@ class _PublicProfilePostCard extends StatelessWidget {
               SurfInviteActions(post: post, spot: spot),
             ],
             const SizedBox(height: 12),
-            PostEngagementBar(post: post),
+            PostEngagementBar(post: post, spot: spot),
           ],
         ),
       ),

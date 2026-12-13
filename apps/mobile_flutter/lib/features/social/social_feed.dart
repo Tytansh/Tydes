@@ -771,27 +771,27 @@ class _PostCard extends ConsumerWidget {
                   ),
                 ),
                 if (isOwnPost) ...[
-                  SharePostButton(post: post, spot: spot),
-                  const SizedBox(width: 4),
                   OwnPostMenu(post: post),
                 ] else ...[
-                  FollowButton(userId: post.userId, compact: true),
-                  const SizedBox(width: 4),
                   _PostSafetyMenu(post: post),
                 ],
               ],
             ),
-            if (spot != null) ...[
-              const SizedBox(height: 10),
-              Row(
+            if (spot != null || !isOwnPost) ...[
+              const SizedBox(height: 14),
+              Wrap(
+                spacing: 12,
+                runSpacing: 8,
+                crossAxisAlignment: WrapCrossAlignment.center,
                 children: [
-                  ActionChip(
-                    avatar: const Icon(Icons.place_outlined, size: 16),
-                    label: Text(spot.name),
-                    onPressed: () => context.push('/spot/${spot.id}'),
-                  ),
-                  const Spacer(),
-                  if (!isOwnPost) SharePostButton(post: post, spot: spot),
+                  if (!isOwnPost)
+                    FollowButton(userId: post.userId, compact: true),
+                  if (spot != null)
+                    ActionChip(
+                      avatar: const Icon(Icons.place_outlined, size: 16),
+                      label: Text(spot.name),
+                      onPressed: () => context.push('/spot/${spot.id}'),
+                    ),
                 ],
               ),
             ],
@@ -806,7 +806,7 @@ class _PostCard extends ConsumerWidget {
               SurfInviteActions(post: post, spot: spot),
             ],
             const SizedBox(height: 12),
-            PostEngagementBar(post: post),
+            PostEngagementBar(post: post, spot: spot),
           ],
         ),
       ),
@@ -1068,9 +1068,10 @@ class _ReportReasonSheet extends StatelessWidget {
 }
 
 class PostEngagementBar extends ConsumerStatefulWidget {
-  const PostEngagementBar({super.key, required this.post});
+  const PostEngagementBar({super.key, required this.post, this.spot});
 
   final SocialPostModel post;
+  final SpotModel? spot;
 
   @override
   ConsumerState<PostEngagementBar> createState() => _PostEngagementBarState();
@@ -1221,9 +1222,11 @@ class _PostEngagementBarState extends ConsumerState<PostEngagementBar>
               count: repostCount,
               onTap: _toggleRepost,
             ),
+            const Spacer(),
+            SharePostButton(post: widget.post, spot: widget.spot),
           ],
         ),
-        const SizedBox(height: 8),
+        const SizedBox(height: 14),
         Row(
           children: [
             Expanded(
@@ -2229,12 +2232,11 @@ class SharePostButton extends StatelessWidget {
         builder: (context) => _SharePostSheet(post: post, spot: spot),
       ),
       icon: const Icon(Icons.send_rounded),
-      tooltip: 'Send post',
+      tooltip: 'Share post or event',
       color: scheme.primary,
-      visualDensity: VisualDensity.compact,
       style: IconButton.styleFrom(
+        minimumSize: const Size(44, 44),
         backgroundColor: scheme.primary.withValues(alpha: 0.08),
-        tapTargetSize: MaterialTapTargetSize.shrinkWrap,
       ),
     );
   }

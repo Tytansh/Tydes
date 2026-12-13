@@ -632,6 +632,8 @@ void main() {
         );
         await _pick(tester);
         await _decodedImage(tester);
+        expect(find.text('Photo attached'), findsOneWidget);
+        expect(find.text('chosen-photo.png'), findsNothing);
         _expectLetterbox(
           tester,
           find.byType(Image),
@@ -993,11 +995,11 @@ void main() {
       ),
     );
     await _pick(tester);
-    expect(find.text('chosen-photo.png'), findsOneWidget);
+    expect(find.text('Photo attached'), findsOneWidget);
     await tester.tap(find.text('Change account'));
     await tester.pumpAndSettle();
     expect(text.text, isEmpty);
-    expect(find.text('chosen-photo.png'), findsNothing);
+    expect(find.text('Photo attached'), findsNothing);
   });
 
   testWidgets('chat video never autoplays and backgrounding pauses and mutes', (
@@ -1214,18 +1216,18 @@ void main() {
         if (sends.length == 1) throw StateError('Connection lost');
       });
       await _pick(tester);
-      expect(find.text('chosen-photo.png'), findsOneWidget);
+      expect(find.text('Photo attached'), findsOneWidget);
       await tester.tap(find.byKey(const ValueKey('dm-send-message')));
       await tester.pumpAndSettle();
       expect(text.text, 'Surf photo');
-      expect(find.text('chosen-photo.png'), findsOneWidget);
+      expect(find.text('Photo attached'), findsOneWidget);
       expect(find.textContaining('Message not sent'), findsOneWidget);
       await tester.tap(find.text('Retry'));
       await tester.pumpAndSettle();
       expect(sends, ['attachment-1', 'attachment-1']);
       expect(session.uploadCount, 1);
       expect(text.text, isEmpty);
-      expect(find.text('chosen-photo.png'), findsNothing);
+      expect(find.text('Photo attached'), findsNothing);
       expect(session.canceled, isEmpty);
     },
   );
@@ -1247,7 +1249,7 @@ void main() {
       await tester.tap(find.byTooltip('Cancel upload'));
       await tester.pumpAndSettle();
       expect(text.text, 'Keep me');
-      expect(find.text('chosen-photo.png'), findsOneWidget);
+      expect(find.text('Photo attached'), findsOneWidget);
       session.reservationGate!.complete();
       session.pending!.complete(
         const ChatMediaAttachment(id: 'late-private', mediaType: 'photo'),
@@ -1274,7 +1276,7 @@ void main() {
     await tester.tap(find.byTooltip('Remove attachment'));
     await tester.pumpAndSettle();
     expect(text.text, 'Caption stays');
-    expect(find.text('chosen-photo.png'), findsNothing);
+    expect(find.text('Photo attached'), findsNothing);
     expect(session.uploadCount, 0);
   });
 
@@ -1293,7 +1295,7 @@ void main() {
       await tester.pumpAndSettle();
       expect(sends, 0);
       expect(text.text, 'Retry upload');
-      expect(find.text('chosen-photo.png'), findsOneWidget);
+      expect(find.text('Photo attached'), findsOneWidget);
       session.failUpload = false;
       await tester.tap(find.text('Retry'));
       await tester.pumpAndSettle();
