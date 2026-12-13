@@ -55,8 +55,24 @@ Local production website compilation and startup bundle budget pass; signed
 iPhone profile build compiles using the baseline's Xcode 16.4 SDK. Neither proves
 physical camera upload compatibility or an App Store/Xcode 26 release build.
 
-The updated profile build was installed on the owner's reconnected iPhone without
-uninstalling the app. Publication, live Render environment reconciliation and
-physical camera-upload confirmation are pending. Deploy the backend and reconcile the three
-account-limit settings from `render.yaml` before publishing the 60-second client.
-Do not overwrite unrelated server settings or raise global/provider cutoffs.
+## Published rollout — December 13, 2026
+
+The signed profile build was installed on the owner's reconnected iPhone without
+uninstalling the app and subsequently launched again on December 13. Actual
+camera-video sending and playback confirmation from the owner remain pending.
+
+Source `26c5a9dd6ed66f3c2760aa82e37ac2157eb18115` passed GitHub verification run
+`48975707836` (both API/database and Flutter jobs) before promotion to `main`.
+Render shows that exact commit Live. Its Blueprint applied the three account
+limits: free 6/day, Premium 12/day, account daily bytes 2147483648. Only those
+non-secret rows were revealed for verification and were hidden again; unrelated
+secrets and provider/global cutoffs were not changed. API readiness returned
+`{"status":"ready"}`.
+
+Sites version 153, source `3494612f975e9b882e261f28a77979ad76ab1d56`, deployed
+successfully as `appgdep_6b1e1b8db2388191ad46e16f029e62c3` with the existing
+public audience. Native deployment URL:
+`https://tydes-surf-travel.tytaneth.chatgpt.site` (existing custom domain tydes.io).
+The production startup budget passes at 4650898 raw / 1328597 gzip initial JS
+bytes. Follow-up private-viewer regression tests pass (52); storage/validation
+follow-up tests pass (188). This is not proof of the owner's specific failed clip.

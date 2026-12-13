@@ -100,13 +100,14 @@ Regression tests verify full viewport sizing at phone/desktop widths before a
 delayed access response, no player creation before authorization, no extra poster
 download, no autoplay, access retry, retained bubble sizing, account-change
 privacy and close-during-initialization. Analysis is clean; all 1,316 Flutter tests
-pass. Production publication and physical-device appearance/playback retest remain
-pending. The signed updated profile build compiled successfully using the same
+passed at that stage. The signed updated profile build compiled successfully using the same
 SDK as the baseline. The owner was told the phone could be disconnected while
 Mac-side checks/building ran. The subsequent signed profile build, including the
 upload-compatibility changes in `video-upload-compatibility.md`, was installed on
 the reconnected physical iPhone without uninstalling it. Owner confirmation of
 appearance/playback and an actual failed-camera-video retry remain pending.
+The combined backend/website release was subsequently published on December 13;
+see `video-upload-compatibility.md` for commit, deployment and verification details.
 
 ## Measurement entry point
 
