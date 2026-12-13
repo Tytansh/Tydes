@@ -60,3 +60,16 @@ real event membership was changed by the agent for verification.
 
 The previous video release is live; the owner reported that videos now work,
 without enumerating all formats/durations or measuring startup latency.
+
+## Messages avatar follow-up — December 13, 2026
+
+The DM API already supplied `peer_avatar_url`; `_ThreadAvatar` ignored it and
+always rendered initials. Source `359d4b8` uses `TydesProfileAvatar` for both the
+inbox (58px) and chat header (40px), retaining initials for missing/failed photos
+and the existing online indicator. There is no backend or storage-policy change.
+Analysis and 18 focused Messages tests passed; release workflow `49071830530`
+passed both jobs. Sites version 155, source
+`e9cc681d26cfba096835fe5aaaafafcb0b0cde0e`, deployed successfully as
+`appgdep_6b1e2e89df108191880025a208acbc53`. The updated signed profile build was
+installed and launched after the owner reconnected/unlocked the phone. Actual
+photo rendering on the owner's phone remains for owner confirmation.
