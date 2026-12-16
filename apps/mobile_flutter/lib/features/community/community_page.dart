@@ -206,7 +206,7 @@ class _GuidePageState extends ConsumerState<_GuidePage> {
                         for (var offset = 0; offset < 7; offset++)
                           Builder(
                             builder: (context) {
-                                final date = DateTime.utc(
+                              final date = DateTime.utc(
                                 now.year,
                                 now.month,
                                 now.day,
@@ -218,7 +218,7 @@ class _GuidePageState extends ConsumerState<_GuidePage> {
                                       communityDate(_date) ==
                                       communityDate(date),
                                   label: Text(
-                                    '${offset == 0 ? 'Today' : _days[date.weekday - 1]}\n${date.day}/${date.month}',
+                                    '${offset == 0 ? 'Today' : _days[date.weekday - 1]} ${date.day}/${date.month}',
                                     textAlign: TextAlign.center,
                                   ),
                                   onSelected: (_) =>

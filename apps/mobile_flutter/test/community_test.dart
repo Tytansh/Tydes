@@ -8,6 +8,7 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:mobile_flutter/core/network/api_models.dart';
 import 'package:mobile_flutter/core/network/surf_repository.dart';
+import 'package:mobile_flutter/core/theme/app_theme.dart';
 import 'package:mobile_flutter/features/community/community_api.dart';
 import 'package:mobile_flutter/features/community/community_page.dart';
 import 'package:mobile_flutter/features/trips/trips_page.dart';
@@ -91,6 +92,7 @@ Future<ProviderContainer> _showCommunity(
     UncontrolledProviderScope(
       container: container,
       child: MaterialApp(
+        theme: AppTheme.dark(),
         builder: (context, child) => MediaQuery(
           data: MediaQuery.of(
             context,
@@ -137,6 +139,16 @@ void main() {
         scale: width == 320 ? 1.3 : 1,
       );
       expect(find.text('Find your people. Make a plan.'), findsOneWidget);
+      final today = baliNow(DateTime.now());
+      await tester.scrollUntilVisible(
+        find.text('Today ${today.day}/${today.month}'),
+        180,
+        scrollable: find.byType(Scrollable).first,
+      );
+      expect(
+        find.widgetWithText(ChoiceChip, 'Today ${today.day}/${today.month}'),
+        findsOneWidget,
+      );
       expect(room.travelReads, 0);
       expect(room.historyReads, 0);
       await tester.ensureVisible(find.text('Explore'));
