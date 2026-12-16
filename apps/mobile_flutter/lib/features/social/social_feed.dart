@@ -25,6 +25,7 @@ import 'event_chat_entry.dart';
 export 'event_chat_entry.dart' show surfInviteRsvpProvider;
 import 'post_media_zoom.dart';
 import 'post_media_viewer.dart';
+import 'post_report_sheet.dart' deferred as report_sheet;
 import 'post_composer_feature_page.dart';
 import 'post_composer_shared.dart';
 export 'post_composer_shared.dart'
@@ -965,13 +966,14 @@ Future<void> _reportPost(
   WidgetRef ref,
   SocialPostModel post,
 ) async {
-  final reason = await showModalBottomSheet<String>(
-    context: context,
-    backgroundColor: Colors.transparent,
-    builder: (context) => _ReportReasonSheet(authorName: post.authorName),
-  );
-  if (reason == null || !context.mounted) return;
   try {
+    await report_sheet.loadLibrary();
+    if (!context.mounted) return;
+    final reason = await report_sheet.showPostReportReasons(
+      context,
+      post.authorName,
+    );
+    if (reason == null || !context.mounted) return;
     await ref
         .read(surfRepositoryProvider)
         .reportSocialContent(
@@ -1024,60 +1026,6 @@ Future<void> _confirmAndBlockPostAuthor(
       content: Text('@${post.authorHandle ?? post.authorName} blocked.'),
     ),
   );
-}
-
-class _ReportReasonSheet extends StatelessWidget {
-  const _ReportReasonSheet({required this.authorName});
-
-  final String authorName;
-
-  @override
-  Widget build(BuildContext context) {
-    final theme = Theme.of(context);
-    return SafeArea(
-      top: false,
-      child: Container(
-        padding: const EdgeInsets.fromLTRB(20, 12, 20, 24),
-        decoration: BoxDecoration(
-          color: theme.scaffoldBackgroundColor,
-          borderRadius: const BorderRadius.vertical(top: Radius.circular(30)),
-        ),
-        child: Column(
-          mainAxisSize: MainAxisSize.min,
-          crossAxisAlignment: CrossAxisAlignment.start,
-          children: [
-            Center(
-              child: Container(
-                width: 42,
-                height: 4,
-                decoration: BoxDecoration(
-                  color: theme.colorScheme.outlineVariant,
-                  borderRadius: BorderRadius.circular(99),
-                ),
-              ),
-            ),
-            const SizedBox(height: 18),
-            Text('Report post', style: theme.textTheme.headlineSmall),
-            const SizedBox(height: 8),
-            Text('Tell us what is wrong with $authorName’s post.'),
-            const SizedBox(height: 12),
-            for (final reason in const [
-              'Spam or scam',
-              'Harassment or hate',
-              'Nudity or sexual content',
-              'Dangerous event or sexual services',
-            ])
-              ListTile(
-                contentPadding: EdgeInsets.zero,
-                title: Text(reason),
-                trailing: const Icon(Icons.chevron_right_rounded),
-                onTap: () => Navigator.of(context).pop(reason),
-              ),
-          ],
-        ),
-      ),
-    );
-  }
 }
 
 class PostEngagementBar extends ConsumerStatefulWidget {
@@ -3217,6 +3165,7 @@ class _AutoplayVideoPlayerState extends ConsumerState<AutoplayVideoPlayer>
   bool _lowDataAttempted = false;
   bool _hasVideoProgress = false;
   String? _lowDataUrl;
+  Duration _lowDataResumePosition = Duration.zero;
 
   void _armLowDataFallback(VideoPlayerController controller, int generation) {
     final uri = Uri.tryParse(widget.url);
@@ -3227,6 +3176,7 @@ class _AutoplayVideoPlayerState extends ConsumerState<AutoplayVideoPlayer>
         uri.hasFragment) {
       return;
     }
+    _lowDataTimer?.cancel();
     _lowDataTimer = Timer(const Duration(seconds: 6), () async {
       if (!_isCurrent(controller, generation) ||
           !_active ||
@@ -3253,6 +3203,7 @@ class _AutoplayVideoPlayerState extends ConsumerState<AutoplayVideoPlayer>
         return;
       }
       _lowDataUrl = source;
+      _lowDataResumePosition = controller.value.position;
       _loadGeneration++;
       _stallTimer?.cancel();
       _initializationTimer?.cancel();
@@ -3344,6 +3295,7 @@ class _AutoplayVideoPlayerState extends ConsumerState<AutoplayVideoPlayer>
       _lowDataTimer?.cancel();
       _lowDataAttempted = false;
       _lowDataUrl = null;
+      _lowDataResumePosition = Duration.zero;
       _recoveryTimer?.cancel();
       _recoveryTimer = null;
       _stallTimer?.cancel();
@@ -3833,6 +3785,13 @@ class _AutoplayVideoPlayerState extends ConsumerState<AutoplayVideoPlayer>
         timeout.cancel();
       }
       if (!_isCurrent(controller, generation)) return;
+      final resumeAt = _lowDataResumePosition;
+      _lowDataResumePosition = Duration.zero;
+      if (resumeAt > Duration.zero && resumeAt < controller.value.duration) {
+        await controller.seekTo(resumeAt).timeout(const Duration(seconds: 8));
+        if (!_isCurrent(controller, generation)) return;
+        _lastVideoPosition = resumeAt;
+      }
       _reportNaturalSize();
       controller.addListener(_handleVideoProgress);
       _watchForStall(controller, generation);
@@ -3859,11 +3818,15 @@ class _AutoplayVideoPlayerState extends ConsumerState<AutoplayVideoPlayer>
       return;
     }
     final value = controller.value;
-    if (value.position > Duration.zero) _hasVideoProgress = true;
+    if (value.position > _lastVideoPosition) _hasVideoProgress = true;
     _reportNaturalSize();
     if (_lastPlaying != value.isPlaying ||
         _lastBuffering != value.isBuffering) {
       final unexpectedlyPaused = _lastPlaying && !value.isPlaying;
+      if (value.isBuffering && !_lastBuffering && !_lowDataAttempted) {
+        _hasVideoProgress = false;
+        _armLowDataFallback(controller, _loadGeneration);
+      }
       _lastPlaying = value.isPlaying;
       _lastBuffering = value.isBuffering;
       if (unexpectedlyPaused &&

@@ -23,6 +23,7 @@ class _RecordingVideoPlatform extends VideoPlayerPlatform {
   final sources = <String>[];
   bool initializeImmediately = true;
   Duration position = Duration.zero;
+  final seeks = <int, Duration>{};
   Completer<void>? pendingPlay;
   final pendingPlays = <int, Completer<void>>{};
   final pendingCreations = <int, Completer<void>>{};
@@ -105,6 +106,11 @@ class _RecordingVideoPlatform extends VideoPlayerPlatform {
 
   @override
   Future<Duration> getPosition(int playerId) async => position;
+  @override
+  Future<void> seekTo(int playerId, Duration value) async {
+    seeks[playerId] = value;
+    position = value;
+  }
 
   @override
   Future<void> setLooping(int playerId, bool looping) async {}
@@ -323,6 +329,36 @@ void main() {
     await tester.pump(const Duration(seconds: 8));
     expect(probes, 0);
   });
+
+  testWidgets(
+    'sustained mid-playback buffering switches light and retains position',
+    (tester) async {
+      const source =
+          'https://vz-4521d531-edd.b-cdn.net/522fe3a0-8ac5-4ac3-a97b-6ff907a37d99/playlist.m3u8';
+      final lower = source.replaceFirst('playlist.m3u8', '240p/video.m3u8');
+      await _mountFeed(
+        tester,
+        platform,
+        scrollController: ScrollController(),
+        url: source,
+        lowDataResolver: (_) async => lower,
+      );
+      platform.position = const Duration(seconds: 5);
+      await tester.pump(const Duration(seconds: 1));
+      await _flushPlayback(tester);
+      await tester.pump(const Duration(seconds: 6));
+      expect(platform.sources, [source]);
+      platform.streams[0]!.add(
+        VideoEvent(eventType: VideoEventType.bufferingStart),
+      );
+      await _flushPlayback(tester);
+      await tester.pump(const Duration(seconds: 6));
+      await _flushPlayback(tester);
+      expect(platform.sources, [source, lower]);
+      expect(platform.seeks[1], const Duration(seconds: 5));
+      expect(platform.playing, {1});
+    },
+  );
 
   testWidgets('known slow connections start directly on the lighter stream', (
     tester,
