@@ -112,3 +112,16 @@ audience and tydes.io domain. Initial JS: 4649353 raw / 1328456 gzip bytes, with
 the unchanged release budget. Version 157 was saved but never deployed; version
 158 includes the final event-card layout fixes. No personal messages, posts,
 uploads or event joins were sent for verification.
+
+## Suggested people labels — December 16, 2026
+
+Source `7d81525` shows only the name and optional @handle below the existing
+suggestion avatar, not the person's bio. Profile navigation/preview data and
+full-profile bios remain unchanged. Missing handles render no placeholder.
+Analysis and 18 focused profile tests passed, including new populated/missing
+handle regressions; release workflow `49762927587` passed both jobs. Source was
+promoted to main. The signed profile app installed and launched successfully on
+the connected physical iPhone, without uninstalling or clearing data.
+Sites version 159, source `66108b3fff7ec1326959da3c30a39db45e889387`, deployed as
+`appgdep_6b225a3a10708191ad40f11b98ad2926`, retaining the public audience and
+tydes.io domain. Web size guard passed: 4649432 raw / 1328483 gzip bytes.
