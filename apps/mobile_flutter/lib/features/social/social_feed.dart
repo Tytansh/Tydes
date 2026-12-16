@@ -2907,7 +2907,13 @@ class _SocialPostMediaCarouselState extends State<SocialPostMediaCarousel> {
                     child: GestureDetector(
                       onTap: phone ? () => _openViewer(index) : null,
                       child: _PostPhoto(
-                        url: item.url,
+                        // The existing compressed preview is sized for a feed
+                        // card. Fetch the original only in the expanded viewer
+                        // (or if a legacy/broken preview cannot be displayed).
+                        url: item.thumbnailUrl.trim().isNotEmpty
+                            ? item.thumbnailUrl
+                            : item.url,
+                        fallbackUrl: item.url,
                         awaitingNaturalSize: _naturalSize(item) == null,
                         onNaturalSize: (size) => _reportNaturalSize(item, size),
                       ),
@@ -2989,11 +2995,13 @@ class _SocialPostMediaCarouselState extends State<SocialPostMediaCarousel> {
 class _PostPhoto extends StatefulWidget {
   const _PostPhoto({
     required this.url,
+    this.fallbackUrl,
     this.onNaturalSize,
     this.awaitingNaturalSize = false,
   });
 
   final String url;
+  final String? fallbackUrl;
   final ValueChanged<Size>? onNaturalSize;
   final bool awaitingNaturalSize;
 
@@ -3005,6 +3013,7 @@ class _PostPhotoState extends State<_PostPhoto> {
   Timer? _retryTimer;
   int _attempt = 0;
   bool _retryScheduled = false;
+  bool _usingFallback = false;
   ImageStream? _sizeStream;
   ImageStreamListener? _sizeListener;
 
@@ -3046,10 +3055,13 @@ class _PostPhotoState extends State<_PostPhoto> {
   @override
   void didUpdateWidget(covariant _PostPhoto oldWidget) {
     super.didUpdateWidget(oldWidget);
-    if (oldWidget.url != widget.url) {
+    if (oldWidget.url != widget.url ||
+        oldWidget.fallbackUrl != widget.fallbackUrl) {
       _retryTimer?.cancel();
       _attempt = 0;
       _retryScheduled = false;
+      _usingFallback = false;
+      _stopSizeListener();
     }
     _listenForSize();
   }
@@ -3061,16 +3073,8 @@ class _PostPhotoState extends State<_PostPhoto> {
     super.dispose();
   }
 
-  String get _requestUrl {
-    if (_attempt == 0) return widget.url;
-    final uri = Uri.tryParse(widget.url);
-    if (uri == null) return widget.url;
-    return uri
-        .replace(
-          queryParameters: {...uri.queryParameters, 'tydes_retry': '$_attempt'},
-        )
-        .toString();
-  }
+  // Preserve cache keys and any access signatures byte-for-byte on retries.
+  String get _requestUrl => _usingFallback ? widget.fallbackUrl! : widget.url;
 
   void _retry({bool automatic = false}) {
     if (!mounted || _attempt >= 2) return;
@@ -3083,7 +3087,12 @@ class _PostPhotoState extends State<_PostPhoto> {
         setState(() {
           _attempt += 1;
           _retryScheduled = false;
+          if (widget.fallbackUrl?.trim().isNotEmpty == true &&
+              widget.fallbackUrl != widget.url) {
+            _usingFallback = true;
+          }
         });
+        _stopSizeListener();
         _listenForSize();
       },
     );
@@ -3093,6 +3102,7 @@ class _PostPhotoState extends State<_PostPhoto> {
   Widget build(BuildContext context) {
     return Image.network(
       _requestUrl,
+      key: ValueKey((_requestUrl, _attempt)),
       fit: BoxFit.contain,
       gaplessPlayback: true,
       webHtmlElementStrategy: mediaImageStrategy(_requestUrl),
@@ -3189,6 +3199,7 @@ class _AutoplayVideoPlayerState extends ConsumerState<AutoplayVideoPlayer>
   bool _retryableFailure = false;
   int _stalledChecks = 0;
   Duration _recoveryPosition = Duration.zero;
+  Duration _recoveryBufferEnd = Duration.zero;
 
   void _scheduleRecovery() {
     if (!_retryableFailure ||
@@ -3210,16 +3221,24 @@ class _AutoplayVideoPlayerState extends ConsumerState<AutoplayVideoPlayer>
     _stallTimer?.cancel();
     _stalledChecks = 0;
     _recoveryPosition = Duration.zero;
+    _recoveryBufferEnd = Duration.zero;
     _stallTimer = Timer.periodic(const Duration(seconds: 5), (_) {
       if (!_isCurrent(controller, generation)) {
         _stallTimer?.cancel();
         return;
       }
       final position = controller.value.position;
-      if (!_shouldPlay || position != _recoveryPosition) {
+      final buffered = controller.value.buffered;
+      final bufferEnd = buffered.isEmpty ? Duration.zero : buffered.last.end;
+      if (!_shouldPlay ||
+          position != _recoveryPosition ||
+          bufferEnd > _recoveryBufferEnd) {
         _stalledChecks = 0;
         _recoveryPosition = position;
-      } else if (++_stalledChecks >= 3) {
+        _recoveryBufferEnd = bufferEnd;
+      } else if (++_stalledChecks >= 12) {
+        // Slow downloads must keep their buffered bytes. Only recreate after
+        // a full minute with neither playback nor buffered-range progress.
         _handlePlaybackError(controller, initializationFailed: true);
       }
     });
@@ -3692,7 +3711,7 @@ class _AutoplayVideoPlayerState extends ConsumerState<AutoplayVideoPlayer>
       if (!_isCurrent(controller, generation)) return;
       await controller.setLooping(true);
       if (!_isCurrent(controller, generation)) return;
-      final timeout = Timer(const Duration(seconds: 20), () {
+      final timeout = Timer(const Duration(seconds: 45), () {
         if (_isCurrent(controller, generation)) {
           _handlePlaybackError(controller, initializationFailed: true);
         }
@@ -3820,9 +3839,7 @@ class _AutoplayVideoPlayerState extends ConsumerState<AutoplayVideoPlayer>
         alignment: Alignment.center,
         children: [
           Positioned.fill(
-            child: widget.awaitingNaturalSize && !_videoFailed
-                ? const _MediaLoadingIndicator(label: 'Loading video')
-                : readyController != null
+            child: readyController != null && !widget.awaitingNaturalSize
                 ? _fittedVideo(readyController)
                 : _videoFailed
                 ? Container(
@@ -3967,9 +3984,16 @@ class _VideoPosterFrame extends StatelessWidget {
       webHtmlElementStrategy: mediaImageStrategy(thumbnailUrl!),
       frameBuilder: (context, child, frame, synchronous) {
         if (!synchronous && frame == null) return fallback;
-        // Do not leave a repeating loader hidden behind a finished poster.
+        // Keep a useful poster visible while the video buffers, rather than
+        // replacing a successfully downloaded image with an empty loader.
         if (!initializing) return child;
-        return fallback;
+        return Stack(
+          fit: StackFit.expand,
+          children: [
+            child,
+            const Center(child: CircularProgressIndicator(strokeWidth: 2)),
+          ],
+        );
       },
       errorBuilder: (context, error, stackTrace) => fallback,
     );

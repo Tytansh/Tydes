@@ -358,12 +358,56 @@ void main() {
   ) async {
     await _mountFeed(tester, platform, scrollController: ScrollController());
     await tester.pump(const Duration(seconds: 15));
+    expect(
+      platform.sources,
+      hasLength(1),
+      reason: 'A slow buffer must not be discarded after 15 seconds.',
+    );
+    await tester.pump(const Duration(seconds: 45));
     await _flushPlayback(tester);
     await tester.pump(const Duration(seconds: 2));
     await _flushPlayback(tester);
     expect(platform.sources, hasLength(2));
     expect(platform.playing, {1});
   });
+
+  testWidgets('growing buffered ranges keep a slow connection alive', (
+    tester,
+  ) async {
+    await _mountFeed(tester, platform, scrollController: ScrollController());
+    for (var second = 1; second <= 8; second++) {
+      platform.streams[0]!.add(
+        VideoEvent(
+          eventType: VideoEventType.bufferingUpdate,
+          buffered: [DurationRange(Duration.zero, Duration(seconds: second))],
+        ),
+      );
+      await _flushPlayback(tester);
+      await tester.pump(const Duration(seconds: 10));
+    }
+    expect(platform.sources, hasLength(1));
+    expect(platform.calls, isNot(contains('dispose:0')));
+  });
+
+  testWidgets(
+    'slow initialization keeps the adaptive source instead of restarting',
+    (tester) async {
+      platform.initializeImmediately = false;
+      await _mountFeed(
+        tester,
+        platform,
+        scrollController: ScrollController(),
+        url: hls,
+        fallbackUrl: fallback,
+      );
+      await tester.pump(const Duration(seconds: 25));
+      expect(platform.sources, [hls]);
+      platform.initialize(0);
+      await _flushPlayback(tester);
+      expect(platform.playing, {0});
+      expect(platform.sources, [hls]);
+    },
+  );
 
   testWidgets('offscreen scrolling does not spam pause and volume commands', (
     tester,

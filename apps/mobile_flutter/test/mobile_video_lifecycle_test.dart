@@ -69,6 +69,7 @@ class _VideoPlatform extends VideoPlayerPlatform {
 Widget _host({
   bool enabled = true,
   String url = 'https://video.example.invalid/clip.mp4',
+  String? thumbnailUrl,
 }) => ProviderScope(
   child: MaterialApp(
     home: Scaffold(
@@ -78,7 +79,11 @@ Widget _host({
           child: SizedBox(
             width: 280,
             height: 350,
-            child: AutoplayVideoPlayer(url: url, expand: true),
+            child: AutoplayVideoPlayer(
+              url: url,
+              thumbnailUrl: thumbnailUrl,
+              expand: true,
+            ),
           ),
         ),
       ),
@@ -100,6 +105,32 @@ void main() {
       await stream.close();
     }
   });
+
+  testWidgets(
+    'a loaded poster stays visible during slow video initialization',
+    (tester) async {
+      platform.initializeImmediately = false;
+      await tester.pumpWidget(
+        _host(thumbnailUrl: 'https://video.example.invalid/poster.jpg'),
+      );
+      await tester.pump(const Duration(milliseconds: 50));
+      await tester.pump(const Duration(milliseconds: 50));
+      final poster = find.byWidgetPredicate(
+        (widget) => widget is Image && widget.image is NetworkImage,
+      );
+      final image = tester.widget<Image>(poster);
+      const loaded = ColoredBox(color: Colors.blue);
+      final waiting = image.frameBuilder!(
+        tester.element(poster),
+        loaded,
+        0,
+        false,
+      );
+      expect(waiting, isA<Stack>());
+      expect((waiting as Stack).children, contains(same(loaded)));
+      await tester.pumpWidget(const SizedBox());
+    },
+  );
 
   testWidgets('hidden tab does not initialize a video', (tester) async {
     await tester.pumpWidget(_host(enabled: false));

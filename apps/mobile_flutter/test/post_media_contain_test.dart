@@ -16,30 +16,35 @@ import 'package:video_player_platform_interface/video_player_platform_interface.
 class _Images extends Fake implements HttpClient {
   _Images(this.bytes);
   static int requests = 0;
+  static final requestedUrls = <String>[];
+  static final failedUrls = <String>{};
   static Completer<void>? responseGate;
   final Uint8List bytes;
   @override
   Future<HttpClientRequest> getUrl(Uri url) async {
     requests++;
-    return _ImageRequest(bytes);
+    requestedUrls.add(url.toString());
+    return _ImageRequest(bytes, fail: failedUrls.contains(url.toString()));
   }
 }
 
 class _ImageRequest extends Fake implements HttpClientRequest {
-  _ImageRequest(this.bytes);
+  _ImageRequest(this.bytes, {this.fail = false});
   final Uint8List bytes;
+  final bool fail;
   @override
   Future<HttpClientResponse> close() async {
     await _Images.responseGate?.future;
-    return _ImageResponse(bytes);
+    return _ImageResponse(bytes, fail: fail);
   }
 }
 
 class _ImageResponse extends Stream<List<int>> implements HttpClientResponse {
-  _ImageResponse(this.bytes);
+  _ImageResponse(this.bytes, {this.fail = false});
   final Uint8List bytes;
+  final bool fail;
   @override
-  int get statusCode => 200;
+  int get statusCode => fail ? 404 : 200;
   @override
   int get contentLength => bytes.length;
   @override
@@ -126,6 +131,8 @@ void _mediaTest(
     final videos = _Videos();
     SocialPostMediaCarousel.clearCachedNaturalSizes();
     _Images.requests = 0;
+    _Images.requestedUrls.clear();
+    _Images.failedUrls.clear();
     _Images.responseGate = null;
     VideoPlayerPlatform.instance = videos;
     PaintingBinding.instance.imageCache.clear();
@@ -291,6 +298,97 @@ void _expectImageFit(
 }
 
 void main() {
+  for (final width in [390.0, 1000.0]) {
+    _mediaTest('feed requests only the compact photo at width $width', (
+      tester,
+      videos,
+    ) async {
+      _imageBytes(const Size(80, 45));
+      const preview = 'https://media.example.invalid/compact.jpg';
+      const original = 'https://media.example.invalid/full.jpg';
+      final media = [
+        SocialMediaAttachmentModel.fromJson({
+          'id': 'compact-photo',
+          'media_type': 'photo',
+          'url': original,
+          'thumbnail_url': preview,
+          'width': 1600,
+          'height': 900,
+          'dimensions_verified': true,
+        }),
+      ];
+      await _show(tester, width: width, type: 'photo', media: media);
+      await _imageReady(tester);
+      expect(_Images.requestedUrls, [preview]);
+      final image = tester.widget<Image>(find.byType(Image));
+      expect((image.image as NetworkImage).url, preview);
+      expect(image.fit, BoxFit.contain);
+      final requests = _Images.requests;
+      await tester.pumpWidget(const SizedBox.shrink());
+      await _show(tester, width: width, type: 'photo', media: media);
+      await _imageReady(tester);
+      expect(
+        _Images.requests,
+        requests,
+        reason: 'Remounting a cached preview must not redownload it.',
+      );
+      expect(_Images.requestedUrls, isNot(contains(original)));
+      if (width == 390) {
+        await tester.tap(find.byType(Image));
+        await tester.pump(const Duration(milliseconds: 350));
+        await _imageReady(tester);
+        expect(find.byTooltip('Close media'), findsOneWidget);
+        expect(_Images.requestedUrls, [preview, original]);
+        await tester.tap(find.byTooltip('Close media'));
+        await _imageReady(tester);
+        expect(_Images.requestedUrls, [preview, original]);
+      }
+    });
+  }
+
+  _mediaTest('broken photo preview falls back without changing signed URLs', (
+    tester,
+    videos,
+  ) async {
+    _imageBytes(const Size(80, 45));
+    const preview = 'https://media.example.invalid/missing.jpg?token=A%2FB';
+    const original = 'https://media.example.invalid/full.jpg?token=C%2FD';
+    _Images.failedUrls.add(preview);
+    await _show(
+      tester,
+      width: 390,
+      type: 'photo',
+      media: [
+        SocialMediaAttachmentModel.fromJson({
+          'id': 'fallback-photo',
+          'media_type': 'photo',
+          'url': original,
+          'thumbnail_url': preview,
+          'width': 1600,
+          'height': 900,
+          'dimensions_verified': true,
+        }),
+      ],
+    );
+    await tester.runAsync(
+      () async => Future<void>.delayed(const Duration(milliseconds: 30)),
+    );
+    await tester.pump();
+    await tester.pump(const Duration(seconds: 1));
+    await _imageReady(tester);
+    expect(_Images.requestedUrls, contains(preview));
+    expect(_Images.requestedUrls, contains(original));
+    expect(
+      _Images.requestedUrls.where((url) => url.contains('tydes_retry')),
+      isEmpty,
+    );
+    expect(
+      (tester.widget<Image>(find.byType(Image)).image as NetworkImage).url,
+      original,
+    );
+    expect(tester.takeException(), isNull);
+  });
+
   for (final width in [390.0, 1440.0]) {
     for (final source in [const Size(80, 45), const Size(45, 80)]) {
       _mediaTest('unknown photo $source keeps its loading bounds at $width', (
