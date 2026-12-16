@@ -22,6 +22,7 @@ class _RecordingVideoPlatform extends VideoPlayerPlatform {
   final volumesAtPlay = <double>[];
   final sources = <String>[];
   bool initializeImmediately = true;
+  Duration position = Duration.zero;
   Completer<void>? pendingPlay;
   final pendingPlays = <int, Completer<void>>{};
   final pendingCreations = <int, Completer<void>>{};
@@ -103,7 +104,7 @@ class _RecordingVideoPlatform extends VideoPlayerPlatform {
   }
 
   @override
-  Future<Duration> getPosition(int playerId) async => Duration.zero;
+  Future<Duration> getPosition(int playerId) async => position;
 
   @override
   Future<void> setLooping(int playerId, bool looping) async {}
@@ -127,8 +128,13 @@ Widget _feedHost({
   String? fallbackUrl,
   bool enableZoom = false,
   ValueChanged<bool>? onZoomChanged,
+  Future<String?> Function(String)? lowDataResolver,
 }) => ProviderScope(
-  overrides: [videoSoundEnabledProvider.overrideWith((ref) => soundEnabled)],
+  overrides: [
+    videoSoundEnabledProvider.overrideWith((ref) => soundEnabled),
+    if (lowDataResolver != null)
+      feedLowDataSourceProvider.overrideWithValue(lowDataResolver),
+  ],
   child: MaterialApp(
     navigatorKey: navigatorKey,
     home: Scaffold(
@@ -198,6 +204,7 @@ Future<void> _mountFeed(
   String? fallbackUrl,
   bool enableZoom = false,
   ValueChanged<bool>? onZoomChanged,
+  Future<String?> Function(String)? lowDataResolver,
 }) async {
   tester.view.devicePixelRatio = 1;
   tester.view.physicalSize = const Size(400, 800);
@@ -226,6 +233,7 @@ Future<void> _mountFeed(
       fallbackUrl: fallbackUrl,
       enableZoom: enableZoom,
       onZoomChanged: onZoomChanged,
+      lowDataResolver: lowDataResolver,
     ),
   );
   await _flushPlayback(tester);
@@ -260,6 +268,104 @@ void main() {
     for (final stream in platform.streams.values) {
       await stream.close();
     }
+  });
+
+  testWidgets(
+    'stalled startup switches once to a verified public low-data stream',
+    (tester) async {
+      const source =
+          'https://vz-4521d531-edd.b-cdn.net/522fe3a0-8ac5-4ac3-a97b-6ff907a37d99/playlist.m3u8';
+      const lower =
+          'https://vz-4521d531-edd.b-cdn.net/522fe3a0-8ac5-4ac3-a97b-6ff907a37d99/240p/video.m3u8';
+      platform.initializeImmediately = false;
+      var probes = 0;
+      await _mountFeed(
+        tester,
+        platform,
+        scrollController: ScrollController(),
+        url: source,
+        lowDataResolver: (url) async {
+          probes++;
+          expect(url, source);
+          return lower;
+        },
+      );
+      await tester.pump(const Duration(seconds: 6));
+      await _flushPlayback(tester);
+      expect(platform.sources, [source, lower]);
+      platform.initialize(1);
+      await _flushPlayback(tester);
+      expect(platform.playing, {1});
+      await tester.pump(const Duration(seconds: 7));
+      expect(probes, 1);
+      expect(platform.sources, [source, lower]);
+    },
+  );
+
+  testWidgets('signed video sources never request low-data rewrites', (
+    tester,
+  ) async {
+    var probes = 0;
+    await _mountFeed(
+      tester,
+      platform,
+      scrollController: ScrollController(),
+      url: 'https://vz-4521d531-edd.b-cdn.net/clip/playlist.m3u8?token=private',
+      lowDataResolver: (_) async {
+        probes++;
+        return null;
+      },
+    );
+    await tester.pump(const Duration(seconds: 8));
+    expect(probes, 0);
+  });
+
+  testWidgets('playing normally does not probe or downgrade quality', (
+    tester,
+  ) async {
+    var probes = 0;
+    await _mountFeed(
+      tester,
+      platform,
+      scrollController: ScrollController(),
+      url:
+          'https://vz-4521d531-edd.b-cdn.net/522fe3a0-8ac5-4ac3-a97b-6ff907a37d99/playlist.m3u8',
+      lowDataResolver: (_) async {
+        probes++;
+        return null;
+      },
+    );
+    platform.position = const Duration(seconds: 1);
+    await tester.pump(const Duration(seconds: 1));
+    await _flushPlayback(tester);
+    await tester.pump(const Duration(seconds: 6));
+    expect(probes, 0);
+    expect(platform.sources, hasLength(1));
+  });
+
+  testWidgets('a late low-data probe cannot restart an offscreen video', (
+    tester,
+  ) async {
+    final probe = Completer<String?>();
+    final scroll = ScrollController();
+    platform.initializeImmediately = false;
+    await _mountFeed(
+      tester,
+      platform,
+      scrollController: scroll,
+      url:
+          'https://vz-4521d531-edd.b-cdn.net/522fe3a0-8ac5-4ac3-a97b-6ff907a37d99/playlist.m3u8',
+      lowDataResolver: (_) => probe.future,
+    );
+    await tester.pump(const Duration(seconds: 6));
+    scroll.jumpTo(1000);
+    await _flushPlayback(tester);
+    probe.complete(
+      'https://vz-4521d531-edd.b-cdn.net/522fe3a0-8ac5-4ac3-a97b-6ff907a37d99/240p/video.m3u8',
+    );
+    await _flushPlayback(tester);
+    expect(platform.sources, hasLength(1));
+    expect(platform.playing, isEmpty);
   });
 
   testWidgets('pinch keeps the same video player and offscreen audio safety', (

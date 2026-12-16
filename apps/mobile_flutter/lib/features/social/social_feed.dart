@@ -11,6 +11,7 @@ import 'package:video_player/video_player.dart';
 import '../../app/router.dart';
 import '../../core/media/native_hls_support.dart';
 import '../../core/media/video_playback_sources.dart';
+import '../../core/media/public_video_low_data.dart' deferred as low_data;
 import '../../core/moderation/content_moderation.dart';
 import '../../core/network/api_error_message.dart';
 import '../../core/network/api_models.dart';
@@ -51,6 +52,16 @@ final currentViewerProvider = FutureProvider<UserProfile>(
   (ref) => ref.watch(meProvider.future),
 );
 final videoSoundEnabledProvider = StateProvider<bool>((ref) => false);
+final feedLowDataSourceProvider = Provider<Future<String?> Function(String)>(
+  (ref) => (source) async {
+    await low_data.loadLibrary();
+    return low_data.lowerBandwidthFeedSource(
+      source,
+      isWeb: kIsWeb,
+      supportsHls: !kIsWeb || nativeHlsPlaybackSupported(),
+    );
+  },
+);
 final likedPostIdsProvider = StateProvider<Set<String>>((ref) => {});
 final repostedPostIdsProvider = StateProvider<List<String>>((ref) => []);
 final repostActivityTimesProvider = StateProvider<Map<String, DateTime>>(
@@ -3200,6 +3211,58 @@ class _AutoplayVideoPlayerState extends ConsumerState<AutoplayVideoPlayer>
   int _stalledChecks = 0;
   Duration _recoveryPosition = Duration.zero;
   Duration _recoveryBufferEnd = Duration.zero;
+  Timer? _lowDataTimer;
+  bool _lowDataAttempted = false;
+  bool _hasVideoProgress = false;
+  String? _lowDataUrl;
+
+  void _armLowDataFallback(VideoPlayerController controller, int generation) {
+    final uri = Uri.tryParse(widget.url);
+    // No extra requests or altered signatures for private/other-provider media.
+    if (_lowDataAttempted ||
+        uri?.host != 'vz-4521d531-edd.b-cdn.net' ||
+        uri!.hasQuery ||
+        uri.hasFragment) {
+      return;
+    }
+    _lowDataTimer?.cancel();
+    _lowDataTimer = Timer(const Duration(seconds: 6), () async {
+      if (!_isCurrent(controller, generation) ||
+          !_active ||
+          !_isMostlyVisible() ||
+          _userPaused ||
+          _hasVideoProgress) {
+        return;
+      }
+      _lowDataAttempted = true;
+      String? source;
+      try {
+        source = await ref.read(feedLowDataSourceProvider)(widget.url);
+      } catch (_) {
+        return;
+      }
+      if (source == null ||
+          source == widget.url ||
+          !_isCurrent(controller, generation) ||
+          !_active ||
+          !_isMostlyVisible() ||
+          _userPaused ||
+          _hasVideoProgress) {
+        return;
+      }
+      _lowDataUrl = source;
+      _loadGeneration++;
+      _stallTimer?.cancel();
+      _initializationTimer?.cancel();
+      controller.removeListener(_handleVideoProgress);
+      _silence(controller);
+      unawaited(controller.dispose());
+      _controller = null;
+      _loadRequested = false;
+      _initializing = false;
+      unawaited(_loadVideo());
+    });
+  }
 
   void _scheduleRecovery() {
     if (!_retryableFailure ||
@@ -3274,6 +3337,9 @@ class _AutoplayVideoPlayerState extends ConsumerState<AutoplayVideoPlayer>
         oldWidget.url != widget.url ||
         oldWidget.fallbackUrl != widget.fallbackUrl;
     if (sourceChanged) {
+      _lowDataTimer?.cancel();
+      _lowDataAttempted = false;
+      _lowDataUrl = null;
       _recoveryTimer?.cancel();
       _recoveryTimer = null;
       _stallTimer?.cancel();
@@ -3364,6 +3430,7 @@ class _AutoplayVideoPlayerState extends ConsumerState<AutoplayVideoPlayer>
   @override
   void dispose() {
     _disposing = true;
+    _lowDataTimer?.cancel();
     _recoveryTimer?.cancel();
     _stallTimer?.cancel();
     _initializationTimer?.cancel();
@@ -3653,6 +3720,8 @@ class _AutoplayVideoPlayerState extends ConsumerState<AutoplayVideoPlayer>
     _loadGeneration++;
     _stallTimer?.cancel();
     _initializationTimer?.cancel();
+    _lowDataTimer?.cancel();
+    _lowDataUrl = null;
     _retryableFailure = !policyError && !retryFallback;
     _controller = null;
     controller.removeListener(_handleVideoProgress);
@@ -3699,13 +3768,16 @@ class _AutoplayVideoPlayerState extends ConsumerState<AutoplayVideoPlayer>
       _videoFailed = false;
     });
 
-    final sourceUrl = _usingFallback ? widget.fallbackUrl! : widget.url;
+    _hasVideoProgress = false;
+    final sourceUrl =
+        _lowDataUrl ?? (_usingFallback ? widget.fallbackUrl! : widget.url);
     final controller = VideoPlayerController.networkUrl(
       Uri.parse(sourceUrl),
       httpHeaders: videoPlaybackHeaders(url: sourceUrl, isWeb: kIsWeb),
       videoPlayerOptions: VideoPlayerOptions(mixWithOthers: true),
     );
     _controller = controller;
+    _armLowDataFallback(controller, generation);
     try {
       await controller.setVolume(0);
       if (!_isCurrent(controller, generation)) return;
@@ -3749,6 +3821,7 @@ class _AutoplayVideoPlayerState extends ConsumerState<AutoplayVideoPlayer>
       return;
     }
     final value = controller.value;
+    if (value.position > Duration.zero) _hasVideoProgress = true;
     _reportNaturalSize();
     if (_lastPlaying != value.isPlaying ||
         _lastBuffering != value.isBuffering) {
