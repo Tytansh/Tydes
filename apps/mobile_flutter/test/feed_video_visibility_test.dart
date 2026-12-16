@@ -121,6 +121,7 @@ class _RecordingVideoPlatform extends VideoPlayerPlatform {
 
 Widget _feedHost({
   required ScrollController scrollController,
+  bool dataSaver = false,
   bool soundEnabled = false,
   double topSpacer = 120,
   GlobalKey<NavigatorState>? navigatorKey,
@@ -131,6 +132,7 @@ Widget _feedHost({
   Future<String?> Function(String)? lowDataResolver,
 }) => ProviderScope(
   overrides: [
+    feedDataSaverProvider.overrideWith((ref) => dataSaver),
     videoSoundEnabledProvider.overrideWith((ref) => soundEnabled),
     if (lowDataResolver != null)
       feedLowDataSourceProvider.overrideWithValue(lowDataResolver),
@@ -197,6 +199,7 @@ Future<void> _mountFeed(
   WidgetTester tester,
   _RecordingVideoPlatform platform, {
   required ScrollController scrollController,
+  bool dataSaver = false,
   bool soundEnabled = false,
   double topSpacer = 120,
   GlobalKey<NavigatorState>? navigatorKey,
@@ -226,6 +229,7 @@ Future<void> _mountFeed(
   await tester.pumpWidget(
     _feedHost(
       scrollController: scrollController,
+      dataSaver: dataSaver,
       soundEnabled: soundEnabled,
       topSpacer: topSpacer,
       navigatorKey: navigatorKey,
@@ -319,6 +323,61 @@ void main() {
     await tester.pump(const Duration(seconds: 8));
     expect(probes, 0);
   });
+
+  testWidgets('known slow connections start directly on the lighter stream', (
+    tester,
+  ) async {
+    const source =
+        'https://vz-4521d531-edd.b-cdn.net/522fe3a0-8ac5-4ac3-a97b-6ff907a37d99/playlist.m3u8';
+    final lower = source.replaceFirst('playlist.m3u8', '240p/video.m3u8');
+    await _mountFeed(
+      tester,
+      platform,
+      scrollController: ScrollController(),
+      dataSaver: true,
+      url: source,
+      lowDataResolver: (_) async => lower,
+    );
+    expect(platform.sources, [lower]);
+    expect(platform.playing, {0});
+  });
+
+  testWidgets('data saver does not download an offscreen next video', (
+    tester,
+  ) async {
+    await _mountFeed(
+      tester,
+      platform,
+      scrollController: ScrollController(),
+      dataSaver: true,
+      topSpacer: 580,
+    );
+    expect(platform.sources, isEmpty);
+    expect(platform.playing, isEmpty);
+  });
+
+  testWidgets(
+    'data saver disposes invisible downloads and resumes when visible',
+    (tester) async {
+      final scroll = ScrollController();
+      await _mountFeed(
+        tester,
+        platform,
+        scrollController: scroll,
+        dataSaver: true,
+        lowDataResolver: (_) async => null,
+      );
+      expect(platform.sources, hasLength(1));
+      scroll.jumpTo(1000);
+      await _flushPlayback(tester);
+      await _flushDisposals(tester);
+      expect(platform.calls, contains('dispose:0'));
+      scroll.jumpTo(0);
+      await _flushPlayback(tester);
+      expect(platform.sources, hasLength(2));
+      expect(platform.playing, {1});
+    },
+  );
 
   testWidgets('playing normally does not probe or downgrade quality', (
     tester,

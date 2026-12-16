@@ -52,6 +52,8 @@ final currentViewerProvider = FutureProvider<UserProfile>(
   (ref) => ref.watch(meProvider.future),
 );
 final videoSoundEnabledProvider = StateProvider<bool>((ref) => false);
+// Connection state, not account data; retain it across accounts in this session.
+final feedDataSaverProvider = StateProvider<bool>((ref) => false);
 final feedLowDataSourceProvider = Provider<Future<String?> Function(String)>(
   (ref) => (source) async {
     await low_data.loadLibrary();
@@ -3113,7 +3115,7 @@ class _PostPhotoState extends State<_PostPhoto> {
   Widget build(BuildContext context) {
     return Image.network(
       _requestUrl,
-      key: ValueKey((_requestUrl, _attempt)),
+      key: ValueKey('$_requestUrl:$_attempt'),
       fit: BoxFit.contain,
       gaplessPlayback: true,
       webHtmlElementStrategy: mediaImageStrategy(_requestUrl),
@@ -3225,7 +3227,6 @@ class _AutoplayVideoPlayerState extends ConsumerState<AutoplayVideoPlayer>
         uri.hasFragment) {
       return;
     }
-    _lowDataTimer?.cancel();
     _lowDataTimer = Timer(const Duration(seconds: 6), () async {
       if (!_isCurrent(controller, generation) ||
           !_active ||
@@ -3235,6 +3236,7 @@ class _AutoplayVideoPlayerState extends ConsumerState<AutoplayVideoPlayer>
         return;
       }
       _lowDataAttempted = true;
+      ref.read(feedDataSaverProvider.notifier).state = true;
       String? source;
       try {
         source = await ref.read(feedLowDataSourceProvider)(widget.url);
@@ -3269,7 +3271,9 @@ class _AutoplayVideoPlayerState extends ConsumerState<AutoplayVideoPlayer>
         _recoveryTimer != null ||
         _recoveryAttempts >= 3 ||
         !_active ||
-        !_isNearViewport()) {
+        !(ref.read(feedDataSaverProvider)
+            ? _isMostlyVisible()
+            : _isNearViewport())) {
       return;
     }
     _recoveryTimer = Timer(Duration(seconds: 2 << _recoveryAttempts), () {
@@ -3561,9 +3565,27 @@ class _AutoplayVideoPlayerState extends ConsumerState<AutoplayVideoPlayer>
     final mostlyVisible =
         _active &&
         (_visibleFraction(geometry) ?? 0) >= _videoPlayVisibilityThreshold;
+    final dataSaver = ref.read(feedDataSaverProvider);
     final shouldPreload =
-        _active && (mostlyVisible || _isNearViewport(geometry));
+        _active && (mostlyVisible || (!dataSaver && _isNearViewport(geometry)));
     final controller = _controller;
+    if (dataSaver && !mostlyVisible && controller != null) {
+      // On a slow connection an invisible decoder must not keep downloading
+      // video segments while the visible card and photos compete for data.
+      _loadGeneration++;
+      _lowDataTimer?.cancel();
+      _stallTimer?.cancel();
+      _initializationTimer?.cancel();
+      controller.removeListener(_handleVideoProgress);
+      _silence(controller);
+      unawaited(controller.dispose());
+      setState(() {
+        _controller = null;
+        _loadRequested = false;
+        _initializing = false;
+      });
+      return;
+    }
     if (_videoFailed && shouldPreload) _scheduleRecovery();
     if (!_active ||
         widget.awaitingNaturalSize ||
@@ -3769,6 +3791,22 @@ class _AutoplayVideoPlayerState extends ConsumerState<AutoplayVideoPlayer>
     });
 
     _hasVideoProgress = false;
+    if (ref.read(feedDataSaverProvider) && _lowDataUrl == null) {
+      _lowDataAttempted = true;
+      try {
+        _lowDataUrl = await ref.read(feedLowDataSourceProvider)(widget.url);
+      } catch (_) {
+        // A failed metadata check must not prevent trying the supplied source.
+      }
+      if (!mounted || _disposing || generation != _loadGeneration) return;
+      if (!_active || !_isMostlyVisible()) {
+        setState(() {
+          _loadRequested = false;
+          _initializing = false;
+        });
+        return;
+      }
+    }
     final sourceUrl =
         _lowDataUrl ?? (_usingFallback ? widget.fallbackUrl! : widget.url);
     final controller = VideoPlayerController.networkUrl(
@@ -3860,6 +3898,9 @@ class _AutoplayVideoPlayerState extends ConsumerState<AutoplayVideoPlayer>
   @override
   Widget build(BuildContext context) {
     final soundEnabled = ref.watch(videoSoundEnabledProvider);
+    ref.listen(feedDataSaverProvider, (_, _) {
+      _syncPlaybackToVisibility();
+    });
     ref.listen(videoSoundEnabledProvider, (_, _) {
       _syncPlaybackToVisibility();
     });
