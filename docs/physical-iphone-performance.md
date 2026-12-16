@@ -166,3 +166,71 @@ capture is not a passing benchmark.
 
 Make only targeted optimizations after a repeatable baseline, then rerun the same
 scenario and regression tests. Simulator/debug results are not substitutes.
+
+## Remote-connection media work — December 16, 2026
+
+The owner tested on the iPhone's own mobile data in remote Australia. This was
+qualitative field feedback, not a measured throughput/first-frame benchmark:
+
+- Initially, photos barely loaded and videos were poor. After compact feed
+  photos and buffering patience (`5a00cd2`), photos were somewhat better but
+  videos were still poor.
+- Verified low-data fallback (`a633d2b`) made some videos play, but results were
+  still inconsistent. Session-aware prioritization (`500ee23`) improved photos
+  substantially; the shorter motorcycle clip played reasonably. The longer
+  “tri island tour” ocean event still took a long time and lagged.
+- The final targeted update (`5f26711`) also handles sustained buffering after
+  playback starts, switching to a verified lighter source and seeking near the
+  previous position. The seek is bounded to eight seconds. Final owner feedback
+  for that specific update is pending; do not describe the longer clip as fixed
+  or claim Instagram-equivalent performance without further evidence.
+
+Implementation boundaries:
+
+- Feed photos use the existing 700px compressed JPEG thumbnail, with the original
+  reserved for the expanded viewer or failed-preview fallback. Same-session
+  decoded image reuse is tested; persistent native disk caching was not added.
+  Photo retry URLs are no longer cache-busted or rewritten, preserving signatures.
+- Videos retain their buffer while playback or buffered-range progress occurs.
+  The old 15-second no-position watchdog is now 60 seconds without either form
+  of progress, and initialization has a 45-second bound.
+- After six seconds of stalled startup or sustained buffering, only the known
+  public Bunny feed hostname is eligible for low-data lookup. Signed/private
+  URLs and unrelated providers are excluded. The helper reads at most a 32KiB
+  master playlist under an eight-second deadline, selects an advertised same-path
+  rendition, and verifies the MP4 companion with HEAD for non-HLS browsers. No
+  media bodies are downloaded for probing. Metadata results are bounded to 32
+  per-session entries. Private message playback/access rules are unchanged.
+- Once slow delivery is detected, later visible videos start light rather than
+  trying the larger source first; invisible video controllers are disposed so
+  their segment downloads do not compete with visible media. This connection
+  mode is session-only and does not contain account data. Normal fast-starting
+  playback retains the original quality path.
+- Report-reason UI moved into an on-demand module to keep the unchanged initial
+  website download budget. Its selection behavior is tested and the sheet can
+  scroll on short screens; report authorization/submission logic is unchanged.
+
+The inspected public clip's master advertised roughly 0.45Mbps at 240p versus
+2.79Mbps at 720p. That describes one manifest, not every upload or a guaranteed
+network saving. The live photo-header check could not finish after the browser
+connection became unavailable. No private media, passwords, keys or personal
+screens were captured, and no real messages/posts/event joins were sent.
+
+Final analysis, focused playback/photo/report tests and local web size guard
+passed. Initial JS is 4652519 raw / 1329175 gzip bytes, under the unchanged
+4653000 / 1330000 limits but with very little raw-size headroom. Further initial
+features require deliberate code deferral/reduction, not raising the budget.
+Release workflow `49783593218` passed both jobs (full Flutter checks, API/Postgres
+tests, isolated shared-alert workload, startup/push checks and release budget).
+Source `5f26711`, including the earlier slow-media commits, was promoted to main.
+The signed profile build from that source installed and launched on the connected
+physical iPhone without uninstalling or clearing its account/chats. The owner was
+asked to recheck the ocean event; that latest result is not yet available.
+
+Sites version 161, source `8c2622bc5e2d1e31a80a689dea99b03a4d3db082`, deployed
+successfully as `appgdep_6b2274d98be8819181a0f843bac6470c`, retaining public access
+and the tydes.io domain. Earlier photo/patience source `5a00cd2` was published as
+version 160 (`f07123f149ed15f2fa53bdcf2ca2c50edfadbb5e`, deployment
+`appgdep_6b22636a2fa881918b4eb910ec822f11`) before the follow-up phone feedback.
+No weather/provider quota, video encoding plan, delivery cutoff or upload limit
+was raised. No backend implementation or private-message access flow changed.
