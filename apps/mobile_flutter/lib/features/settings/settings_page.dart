@@ -1303,15 +1303,16 @@ class _SuggestedPersonCard extends StatelessWidget {
                   overflow: TextOverflow.ellipsis,
                   style: Theme.of(context).textTheme.titleMedium,
                 ),
-                Text(
-                  person.reason,
-                  maxLines: 2,
-                  textAlign: TextAlign.center,
-                  overflow: TextOverflow.ellipsis,
-                  style: Theme.of(
-                    context,
-                  ).textTheme.bodySmall?.copyWith(height: 1.15),
-                ),
+                if (person.handle?.trim().isNotEmpty == true)
+                  Text(
+                    '@${person.handle!.trim()}',
+                    maxLines: 1,
+                    textAlign: TextAlign.center,
+                    overflow: TextOverflow.ellipsis,
+                    style: Theme.of(
+                      context,
+                    ).textTheme.bodySmall?.copyWith(height: 1.15),
+                  ),
               ],
             ),
           ),

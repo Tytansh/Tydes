@@ -156,6 +156,44 @@ const _staleSeed = PublicProfilePreview(
 );
 
 void main() {
+  testWidgets('profile suggestions show name and handle without a bio', (
+    tester,
+  ) async {
+    await _mount(
+      tester,
+      const SettingsPage(),
+      profiles: [_profile('Suggested surfer biography')],
+    );
+    expect(find.text('Suggested for you'), findsOneWidget);
+    expect(find.text('Other Surfer'), findsOneWidget);
+    expect(find.text('@othersurfer'), findsOneWidget);
+    expect(find.text('Suggested surfer biography'), findsNothing);
+    expect(find.text('Actual coast'), findsNothing);
+    expect(tester.takeException(), isNull);
+  });
+
+  testWidgets(
+    'profile suggestions omit an absent handle without a fallback bio',
+    (tester) async {
+      await _mount(
+        tester,
+        const SettingsPage(),
+        profiles: [
+          SocialProfileModel.fromJson({
+            'user_id': 'other',
+            'display_name': 'Other Surfer',
+            'subtitle': 'Suggested surfer biography',
+          }),
+        ],
+      );
+      expect(find.text('Other Surfer'), findsOneWidget);
+      expect(find.text('Suggested surfer biography'), findsNothing);
+      expect(find.text('@null'), findsNothing);
+      expect(find.text('@'), findsNothing);
+      expect(tester.takeException(), isNull);
+    },
+  );
+
   for (final bio in <String?>['', '   \n ', null]) {
     testWidgets('authoritative blank bio ($bio) clears stale seed and friend', (
       tester,
