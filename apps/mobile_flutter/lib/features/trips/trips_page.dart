@@ -43,7 +43,8 @@ final nextSwellProvider = FutureProvider(
 enum _EventScope { area, region, country }
 
 class TripsPage extends ConsumerStatefulWidget {
-  const TripsPage({super.key});
+  const TripsPage({super.key, this.embedded = false});
+  final bool embedded;
 
   @override
   ConsumerState<TripsPage> createState() => _TripsPageState();
@@ -58,12 +59,14 @@ class _TripsPageState extends ConsumerState<TripsPage> {
   @override
   Widget build(BuildContext context) {
     return Scaffold(
-      appBar: AppBar(
-        title: const Text('Travel'),
-        backgroundColor: _travelSurface(context, const Color(0xFFF8F7F2)),
-        surfaceTintColor: Colors.transparent,
-        scrolledUnderElevation: 0,
-      ),
+      appBar: widget.embedded
+          ? null
+          : AppBar(
+              title: const Text('Travel'),
+              backgroundColor: _travelSurface(context, const Color(0xFFF8F7F2)),
+              surfaceTintColor: Colors.transparent,
+              scrolledUnderElevation: 0,
+            ),
       body: ref
           .watch(travelSpotsProvider)
           .when(

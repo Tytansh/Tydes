@@ -91,6 +91,14 @@ def list_dashboard_reports(
             if comment is not None:
                 reported_user = store.get_auth_user_by_id(comment.user_id)
                 item["reported_user_id"] = comment.user_id
+        elif report.target_type == "message" and report.target_id.startswith("community_"):
+            from app.core.community import community_service_for
+            message = community_service_for(store).repository.get_message("uluwatu", report.target_id)
+            target_available = message is not None
+            if message is not None:
+                reported_user = store.get_auth_user_by_id(message["user_id"])
+                item["reported_user_id"] = message["user_id"]
+                item["target_preview"] = message["text"]
         item["reported_handle"] = reported_user.handle if reported_user else ""
         item["reported_display_name"] = (
             reported_user.display_name if reported_user else ""

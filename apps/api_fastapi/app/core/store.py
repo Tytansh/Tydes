@@ -527,6 +527,8 @@ class DemoStore:
         # A storage failure aborts deletion rather than leaving orphaned DMs.
         from app.core.direct_messages import delete_direct_messages_for_user
         delete_direct_messages_for_user(user_id)
+        from app.core.community import community_service_for
+        community_service_for(self).repository.delete_user(user_id)
         if self.postgres_social is not None:
             self.postgres_social.delete_user_social(user_id)
         if self.postgres_planning is not None:

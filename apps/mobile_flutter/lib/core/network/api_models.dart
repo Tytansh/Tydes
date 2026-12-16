@@ -166,6 +166,7 @@ class AdminReport {
     required this.reportedHandle,
     required this.reportedDisplayName,
     required this.targetAvailable,
+    this.targetPreview = '',
     this.status = 'open',
     this.dismissedAt,
   });
@@ -182,6 +183,7 @@ class AdminReport {
   final String reportedHandle;
   final String reportedDisplayName;
   final bool targetAvailable;
+  final String targetPreview;
   final String status;
   final DateTime? dismissedAt;
 
@@ -200,6 +202,7 @@ class AdminReport {
     reportedHandle: reportedHandle,
     reportedDisplayName: reportedDisplayName,
     targetAvailable: targetAvailable,
+    targetPreview: targetPreview,
     status: dismissed ? 'dismissed' : 'open',
     dismissedAt: dismissed ? dismissedAt : null,
   );
@@ -217,6 +220,7 @@ class AdminReport {
     reportedHandle: json['reported_handle'] as String? ?? '',
     reportedDisplayName: json['reported_display_name'] as String? ?? '',
     targetAvailable: json['target_available'] as bool? ?? false,
+    targetPreview: json['target_preview'] as String? ?? '',
     status: json['status'] as String? ?? 'open',
     dismissedAt: _parseOptionalDateTime(json['dismissed_at']),
   );

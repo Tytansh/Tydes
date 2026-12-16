@@ -1,0 +1,83 @@
+# Bali / Uluwatu Community
+
+Launch scope: Uluwatu, Bali. The five main destinations are Feed, Spots,
+Community, Alerts and Profile. Community contains What's on, Explore, Chat and
+the unchanged Stays & Travel experience. No fictional rooms, venue partnerships,
+RSVPs or attendance are seeded.
+
+## Guide maintenance
+
+Data lives in `apps/api_fastapi/app/data/community_guide.json`, served by the
+authenticated `/api/v1/community/guide` endpoint. Each listing has attribution,
+a verification qualifier and the guide's actual web-check date. Bali dates use
+WITA (UTC+8), not the device timezone. Dated overrides replace that venue's usual
+weekly entry for that date. Expired dated events do not repeat. After 30 days the
+UI warns that the guide needs checking. This is not an automatic research job.
+
+Web sources checked 17 December 2026:
+
+- [Single Fin / Project Black](https://www.projectblack.co/singlefin).
+- [Club Corazón](https://www.corazonbali.com/): official weekly page still has an
+  October heading; the app explicitly tells users to confirm the current night.
+- [Hatch calendar](https://hatchuluwatu.com/events/calendar) and
+  [weekly programme](https://hatchuluwatu.com/events/weekly). Inconsistent calendar
+  start times are not repeated in the guide.
+- [Rolling Fork](https://rollingforkbali.com/group-bookings/).
+- [Motel Mexicola Uluwatu](https://motelmexicola.info/uluwatu/): location confirmed;
+  no fixed weekly party day verified. Other branches' schedules are not reused.
+- [Lay Day Uluwatu](https://www.staylayday.com/hotel/view/17/lay-day-uluwatu): ask
+  for the current hostel programme and non-guest entry rules; no old weekday
+  schedule is presented as confirmed.
+- [Savaya](https://www.savaya.com/): dated programme only, no availability claims.
+- Cashew Tree's Thursday listing is labelled secondary, with
+  [The Bali Guideline](https://thebaliguideline.com/dine/uluwatu/the-cashew-tree)
+  attribution and an official Instagram link. Current official social posts
+  could not be independently read.
+
+Explore distinguishes managed waterfall activities, viewpoints and unconfirmed
+cliff-jump access. The Sambangan and Nusa Ceningan locations are explicitly
+outside Uluwatu. No jump heights, entry techniques, "safe tides", unrestricted
+access or safety guarantees are provided. Sources and caveats live on each card.
+
+## Community chat
+
+- One real opt-in `uluwatu` room. Verified accounts must explicitly accept rules
+  before reading or posting; leaving removes access without deleting history.
+- Text only, 600-character limit. No new paid provider, media uploads or automatic
+  room-wide push fan-out. Polling is every 20 seconds only in the visible,
+  foreground Chat section; requests use the existing authenticated API client.
+- Captured session tokens and revision checks prevent an old draft or late
+  response from crossing an account change. The account-keyed UI resets private
+  chat state at the authentication boundary.
+- PostgreSQL is used whenever DATABASE_URL is configured. Failure is closed,
+  never silently switched to local storage. Local development uses an atomic,
+  process-file-locked JSON repository.
+- Membership/send/leave operations serialize on membership rows. Client IDs are
+  deterministic per account and room for idempotent retries. Pagination is bounded
+  (30 default, 50 maximum); the UI retains at most 150 messages.
+- History reads expose only the most recent 30 days. Storage is trimmed to 1,000
+  messages and 30 days on write (PostgreSQL trims periodically); this is not a
+  promise that dormant database rows or backups are deleted after exactly 30 days.
+- Two-way blocks hide messages. Members can report; authors can delete. Reports
+  appear in the existing admin queue with a message preview and reported account.
+  Existing authenticated admins can remove messages or ban accounts. Dismissing
+  a report alone never removes content. No admin privileges are added.
+- Account deletion removes memberships and message bodies. PostgreSQL foreign
+  keys cascade against account deletion; JSON tombstones prevent late recreation.
+- Per-account persisted API limits cover membership changes, reads, sends
+  (20/minute and 300/day), reports and moderation. Private responses remain
+  `Cache-Control: private, no-store`; author email addresses never enter chat
+  responses.
+
+## Validation
+
+`test_community.py` covers consent, verified authentication, account isolation,
+ownership, moderation, rate limits, blocks, idempotency, retention and concurrent
+local writes. `test_community_postgres.py` uses only TYDES_TEST_POSTGRES_URL and an
+isolated disposable schema for real SQL, locking, blocks and account cascades.
+`community_test.dart` checks WITA/date overrides, phone/desktop layouts, lazy
+travel loading, consent, failed-send retries and old-account response rejection.
+The existing navigation tests now include Community at accessibility text sizes.
+
+Community (including the retained Travel code) is deferred on web; initial JS
+budgets remain unchanged. Never publish test fixtures or manual-preview builds.

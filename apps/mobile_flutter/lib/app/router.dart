@@ -21,7 +21,7 @@ import '../features/social/public_profile_page.dart';
 import '../features/social/social_profile.dart';
 import '../features/spots/map_feature_page.dart';
 import '../features/spots/spots_page.dart';
-import '../features/trips/trips_page.dart';
+import '../features/community/community_feature_page.dart';
 import '../features/core/app_scaffold.dart';
 
 final routerInitialLocationProvider = Provider<String>((_) => '/');
@@ -132,6 +132,10 @@ final appRouterProvider = Provider<GoRouter>((ref) {
       GoRoute(path: '/explore/map', redirect: (_, _) => '/explore'),
       GoRoute(path: '/explore/events', redirect: (_, _) => '/explore'),
       GoRoute(
+        path: '/community',
+        builder: (_, _) => const AppScaffold(initialTab: 2),
+      ),
+      GoRoute(
         path: '/alerts',
         builder: (_, _) => const AppScaffold(initialTab: 3),
       ),
@@ -214,7 +218,7 @@ final localeProvider = StateProvider<Locale>((ref) => const Locale('en'));
 const shellPages = <Widget>[
   HomePage(),
   SpotsPage(),
-  TripsPage(),
+  CommunityPage(),
   AlertsPage(),
   SettingsPage(),
 ];

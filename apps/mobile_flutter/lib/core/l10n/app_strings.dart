@@ -19,6 +19,8 @@ class AppStrings {
   String get home => locale.languageCode == 'id' ? 'Feed' : 'Feed';
   String get spots => locale.languageCode == 'id' ? 'Spot' : 'Spots';
   String get trips => locale.languageCode == 'id' ? 'Travel' : 'Travel';
+  String get community =>
+      locale.languageCode == 'id' ? 'Komunitas' : 'Community';
   String get alerts => locale.languageCode == 'id' ? 'Peringatan' : 'Alerts';
   String get profile => locale.languageCode == 'id' ? 'Profil' : 'Profile';
   String get premium => locale.languageCode == 'id' ? 'Premium' : 'Premium';

@@ -15,7 +15,7 @@ import '../social/inbox_badges.dart';
 import '../alerts/alerts_page.dart';
 import '../settings/settings_page.dart';
 import '../spots/map_feature_page.dart';
-import '../trips/trips_page.dart';
+import '../community/community_feature_page.dart';
 
 class AppScaffold extends ConsumerStatefulWidget {
   const AppScaffold({super.key, this.initialTab});
@@ -111,7 +111,7 @@ class _AppScaffoldState extends ConsumerState<AppScaffold>
             final desktopPages = <Widget>[
               const HomePage(),
               mainMap,
-              const TripsPage(),
+              const CommunityPage(),
               const AlertsPage(),
               const SettingsPage(),
             ];
@@ -145,9 +145,8 @@ class _AppScaffoldState extends ConsumerState<AppScaffold>
           final floatingFeed = phone && tab == 0;
           final enlargedLabels =
               MediaQuery.textScalerOf(context).scale(12) > 12;
-          // Very narrow phones can wrap enlarged labels onto multiple lines.
-          final phoneNavigationHeight =
-              constraints.maxWidth < 360 && enlargedLabels ? 104.0 : 80.0;
+          // Community can wrap onto two lines with enlarged accessibility text.
+          final phoneNavigationHeight = enlargedLabels ? 104.0 : 80.0;
           final navigation = NavigationBar(
             // Leave room for both the indicator and the full label, including
             // larger accessibility text. SafeArea adds the home inset separately.
@@ -171,8 +170,8 @@ class _AppScaffoldState extends ConsumerState<AppScaffold>
                 label: strings.spots,
               ),
               NavigationDestination(
-                icon: const Icon(Icons.luggage_outlined),
-                label: strings.trips,
+                icon: const Icon(Icons.groups_outlined),
+                label: strings.community,
               ),
               NavigationDestination(
                 icon: const Icon(Icons.notifications_active_outlined),
@@ -286,9 +285,9 @@ class _DesktopNavigation extends StatelessWidget {
           label: Text(strings.spots),
         ),
         NavigationRailDestination(
-          icon: const Icon(Icons.luggage_outlined),
-          selectedIcon: const Icon(Icons.luggage_rounded),
-          label: Text(strings.trips),
+          icon: const Icon(Icons.groups_outlined),
+          selectedIcon: const Icon(Icons.groups_rounded),
+          label: Text(strings.community),
         ),
         NavigationRailDestination(
           icon: const Icon(Icons.notifications_active_outlined),

@@ -5,6 +5,7 @@ import 'package:go_router/go_router.dart';
 import '../../core/network/api_models.dart';
 import '../../core/network/api_error_message.dart';
 import '../../core/network/surf_repository.dart';
+import '../community/community_api.dart';
 
 final adminUsersProvider = FutureProvider.autoDispose<List<AdminUserAccount>>(
   (ref) => ref.watch(surfRepositoryProvider).fetchAdminUsers(),
@@ -63,6 +64,52 @@ class _AdminUsersPageState extends ConsumerState<AdminUsersPage> {
   String _query = '';
   bool _showDismissedReports = false;
   final Set<String> _pendingReports = {};
+
+  Future<void> _removeCommunityMessage(AdminReport report) async {
+    final revision = ref.read(accountSessionRevisionProvider);
+    final api = ref.read(communityApiProvider);
+    final confirmed = await showDialog<bool>(
+      context: context,
+      builder: (context) => AlertDialog(
+        title: const Text('Remove community message?'),
+        content: Text(report.targetPreview),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.pop(context, false),
+            child: const Text('Cancel'),
+          ),
+          FilledButton(
+            onPressed: () => Navigator.pop(context, true),
+            child: const Text('Remove'),
+          ),
+        ],
+      ),
+    );
+    if (!mounted ||
+        confirmed != true ||
+        revision != ref.read(accountSessionRevisionProvider)) {
+      return;
+    }
+    setState(() => _pendingReports.add(report.id));
+    try {
+      await api.moderate(report.targetId);
+      if (!mounted || revision != ref.read(accountSessionRevisionProvider)) {
+        return;
+      }
+      ref.invalidate(adminReportsProvider);
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(content: Text('Community message removed.')),
+      );
+    } catch (error) {
+      if (mounted) {
+        ScaffoldMessenger.of(
+          context,
+        ).showSnackBar(SnackBar(content: Text(friendlyErrorMessage(error))));
+      }
+    } finally {
+      if (mounted) setState(() => _pendingReports.remove(report.id));
+    }
+  }
 
   Future<void> _setReportDismissed(String reportId, bool dismissed) async {
     if (_pendingReports.contains(reportId)) return;
@@ -313,6 +360,14 @@ class _AdminUsersPageState extends ConsumerState<AdminUsersPage> {
                                   (report) => _ReportCard(
                                     key: ValueKey('report-card-${report.id}'),
                                     report: report,
+                                    onRemoveCommunity:
+                                        report.targetType == 'message' &&
+                                            report.targetId.startsWith(
+                                              'community_',
+                                            ) &&
+                                            report.targetAvailable
+                                        ? () => _removeCommunityMessage(report)
+                                        : null,
                                     busy: _pendingReports.contains(report.id),
                                     onSetDismissed: () => _setReportDismissed(
                                       report.id,
@@ -413,6 +468,7 @@ class _ReportCard extends StatelessWidget {
   const _ReportCard({
     super.key,
     required this.report,
+    this.onRemoveCommunity,
     required this.onOpenTarget,
     required this.onBanReporter,
     required this.onBanReported,
@@ -421,6 +477,7 @@ class _ReportCard extends StatelessWidget {
   });
 
   final AdminReport report;
+  final VoidCallback? onRemoveCommunity;
   final VoidCallback? onOpenTarget;
   final VoidCallback onBanReporter;
   final VoidCallback? onBanReported;
@@ -473,10 +530,21 @@ class _ReportCard extends StatelessWidget {
               ],
             ),
             const SizedBox(height: 14),
+            if (report.targetPreview.isNotEmpty)
+              Padding(
+                padding: const EdgeInsets.only(bottom: 14),
+                child: Text(report.targetPreview),
+              ),
             Wrap(
               spacing: 8,
               runSpacing: 8,
               children: [
+                if (onRemoveCommunity != null)
+                  OutlinedButton.icon(
+                    onPressed: busy ? null : onRemoveCommunity,
+                    icon: const Icon(Icons.delete_outline),
+                    label: const Text('Remove community message'),
+                  ),
                 OutlinedButton.icon(
                   key: ValueKey('report-status-${report.id}'),
                   onPressed: busy ? null : onSetDismissed,

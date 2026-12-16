@@ -81,7 +81,7 @@ void _expectNavigationLabelsFit(
   final navigation = find.byType(NavigationBar);
   final navigationRect = tester.getRect(navigation);
   final contentBottom = navigationRect.bottom - bottomInset;
-  for (final label in ['Feed', 'Spots', 'Travel', 'Alerts', 'Profile']) {
+  for (final label in ['Feed', 'Spots', 'Community', 'Alerts', 'Profile']) {
     final text = find.descendant(of: navigation, matching: find.text(label));
     expect(text, findsOneWidget);
     final paragraph = tester.renderObject<RenderParagraph>(text);
@@ -348,7 +348,7 @@ void main() {
               bottomInset: bottomInset,
               textScale: textScale,
             );
-            final contentHeight = width < 360 && textScale > 1 ? 104 : 80;
+            final contentHeight = textScale > 1 ? 104 : 80;
             expect(
               tester.widget<NavigationBar>(find.byType(NavigationBar)).height,
               contentHeight,

@@ -1,0 +1,222 @@
+import 'dart:async';
+import 'dart:convert';
+import 'dart:io';
+
+import 'package:dio/dio.dart';
+import 'package:flutter/material.dart';
+import 'package:flutter_riverpod/flutter_riverpod.dart';
+import 'package:flutter_test/flutter_test.dart';
+import 'package:mobile_flutter/core/network/api_models.dart';
+import 'package:mobile_flutter/core/network/surf_repository.dart';
+import 'package:mobile_flutter/features/community/community_api.dart';
+import 'package:mobile_flutter/features/community/community_page.dart';
+import 'package:mobile_flutter/features/trips/trips_page.dart';
+
+import 'auth_session_test.dart' show MemorySessions, FakeTransport, body;
+
+CommunityJson fixtureGuide() =>
+    jsonDecode(
+          File(
+            '../api_fastapi/app/data/community_guide.json',
+          ).readAsStringSync(),
+        )
+        as CommunityJson;
+
+class _Room {
+  bool joined = false, failSend = false;
+  int historyReads = 0, travelReads = 0;
+  final sends = <CommunityJson>[];
+  final messages = <CommunityJson>[];
+  Completer<CommunityJson>? held;
+  late final api = CommunityApi((method, path, payload) async {
+    if (path == '/guide') return fixtureGuide();
+    if (path.endsWith('/join')) {
+      expect(payload, {'accept_rules': true});
+      joined = true;
+    }
+    if (path.endsWith('/leave')) joined = false;
+    if (method == 'POST' && path.endsWith('/messages')) {
+      final data = Map<String, dynamic>.from(payload! as Map);
+      sends.add(data);
+      if (failSend) throw StateError('Connection interrupted');
+      messages.add({
+        'id': 'message_1',
+        'sequence': 1,
+        'user_id': 'self',
+        'text': data['text'],
+        'author_name': 'Me',
+        'created_at': '2026-12-17T01:00:00Z',
+      });
+      return {'user_id': 'self'};
+    }
+    if (path.contains('/messages?')) {
+      historyReads++;
+      if (held != null) return held!.future;
+      return {
+        'messages': List.of(messages),
+        'next_before': null,
+        'user_id': 'self',
+      };
+    }
+    return {
+      'user_id': 'self',
+      'joined': joined,
+      'member_count': joined ? 1 : 0,
+    };
+  });
+}
+
+Future<ProviderContainer> _showCommunity(
+  WidgetTester tester,
+  _Room room, {
+  double width = 390,
+  double scale = 1,
+}) async {
+  tester.view.devicePixelRatio = 1;
+  tester.view.physicalSize = Size(width, 840);
+  addTearDown(tester.view.resetPhysicalSize);
+  addTearDown(tester.view.resetDevicePixelRatio);
+  final container = ProviderContainer(
+    overrides: [
+      communityApiProvider.overrideWithValue(room.api),
+      travelSpotsProvider.overrideWith((_) async {
+        room.travelReads++;
+        return [];
+      }),
+      nextSwellProvider.overrideWith((_) async => NextSwellModel.unavailable()),
+    ],
+  );
+  addTearDown(container.dispose);
+  await tester.pumpWidget(
+    UncontrolledProviderScope(
+      container: container,
+      child: MaterialApp(
+        builder: (context, child) => MediaQuery(
+          data: MediaQuery.of(
+            context,
+          ).copyWith(textScaler: TextScaler.linear(scale)),
+          child: child!,
+        ),
+        home: const CommunityPage(),
+      ),
+    ),
+  );
+  await tester.pumpAndSettle();
+  return container;
+}
+
+void main() {
+  test('Bali midnight and weekly/dated overrides do not use device time', () {
+    expect(baliNow(DateTime.utc(2026, 12, 16, 16)).day, 17);
+    expect(baliNow(DateTime.utc(2026, 12, 16, 15, 59)).day, 16);
+    final guide = fixtureGuide();
+    final friday = guideRows(guide, DateTime(2026, 12, 18));
+    expect(
+      friday.singleWhere((v) => v['id'] == 'hatch')['title'],
+      'Glitz & Grime',
+    );
+    expect(friday.singleWhere((v) => v['id'] == 'savaya')['title'], 'TOTEM');
+    expect(friday.any((v) => v['id'] == 'mexicola'), isFalse);
+    expect(
+      guideRows(guide, DateTime(2027, 1, 18)).any((v) => v['id'] == 'savaya'),
+      isFalse,
+    );
+    final sunday = guideRows(guide, DateTime(2026, 12, 20));
+    expect(sunday.any((v) => v['id'] == 'single-fin'), isTrue);
+  });
+
+  for (final width in [320.0, 390.0, 1200.0]) {
+    testWidgets('Community guide, explore and travel fit $width pixels', (
+      tester,
+    ) async {
+      final room = _Room();
+      await _showCommunity(
+        tester,
+        room,
+        width: width,
+        scale: width == 320 ? 1.3 : 1,
+      );
+      expect(find.text('Find your people. Make a plan.'), findsOneWidget);
+      expect(room.travelReads, 0);
+      expect(room.historyReads, 0);
+      await tester.ensureVisible(find.text('Explore'));
+      await tester.tap(find.text('Explore'));
+      await tester.pumpAndSettle();
+      expect(find.text('Go beyond the usual.'), findsOneWidget);
+      expect(
+        find.textContaining('No verified cliff-jump operator'),
+        findsOneWidget,
+      );
+      await tester.ensureVisible(find.text('Stays & travel'));
+      await tester.tap(find.text('Stays & travel'));
+      await tester.pumpAndSettle();
+      expect(find.byType(TripsPage), findsOneWidget);
+      expect(room.travelReads, 1);
+      expect(tester.takeException(), isNull);
+      await tester.pumpWidget(const SizedBox.shrink());
+    });
+  }
+
+  testWidgets(
+    'Chat requires explicit consent, retains failed draft and retry ID, and leaves',
+    (tester) async {
+      final room = _Room();
+      await _showCommunity(tester, room);
+      await tester.ensureVisible(find.text('Chat'));
+      await tester.tap(find.text('Chat'));
+      await tester.pumpAndSettle();
+      expect(room.joined, isFalse);
+      expect(room.historyReads, 0);
+      expect(find.byType(TextField), findsNothing);
+      await tester.ensureVisible(find.text('Agree & join Uluwatu'));
+      await tester.tap(find.text('Agree & join Uluwatu'));
+      await tester.pumpAndSettle();
+      expect(room.joined, isTrue);
+      expect(room.historyReads, 1);
+      await tester.enterText(
+        find.byType(TextField),
+        'Anyone surfing tomorrow?',
+      );
+      room.failSend = true;
+      await tester.tap(find.byTooltip('Send message'));
+      await tester.pumpAndSettle();
+      expect(find.text('Anyone surfing tomorrow?'), findsOneWidget);
+      room.failSend = false;
+      await tester.tap(find.byTooltip('Send message'));
+      await tester.pumpAndSettle();
+      expect(
+        room.sends[0]['client_message_id'],
+        room.sends[1]['client_message_id'],
+      );
+      expect(find.text('17/12/2026 · 09:00 WITA'), findsOneWidget);
+      await tester.tap(find.text('Leave'));
+      await tester.pumpAndSettle();
+      expect(room.joined, isFalse);
+      expect(find.byType(TextField), findsNothing);
+      await tester.pumpWidget(const SizedBox.shrink());
+    },
+  );
+
+  test('API pins token and rejects responses from an old account', () async {
+    final held = Completer<ResponseBody>();
+    final sessions = MemorySessions();
+    final dio = Dio()
+      ..httpClientAdapter = FakeTransport((request) {
+        expect(request.headers['Authorization'], 'Bearer old-test-session');
+        return held.future;
+      });
+    final container = ProviderContainer(
+      overrides: [
+        demoPersistenceProvider.overrideWithValue(sessions),
+        dioProvider.overrideWithValue(dio),
+      ],
+    );
+    final response = container.read(communityApiProvider).status();
+    await Future<void>.delayed(Duration.zero);
+    container.read(accountSessionRevisionProvider.notifier).state++;
+    sessions.token = 'new-account-session';
+    held.complete(body({'user_id': 'old-account', 'joined': true}));
+    await expectLater(response, throwsA(isA<AccountSessionChangedException>()));
+    container.dispose();
+  });
+}

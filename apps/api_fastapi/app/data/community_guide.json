@@ -1,0 +1,145 @@
+{
+  "area": "Uluwatu",
+  "region": "Bali",
+  "checked_on": "2026-12-17",
+  "timezone": "Asia/Makassar",
+  "notice": "An independent guide, not a venue partnership. Weekly nights are usual programmes, not confirmed events. Check the venue before travelling; entry rules and lineups can change.",
+  "venues": [
+    {
+      "id": "single-fin", "name": "Single Fin", "area": "Suluban, Uluwatu", "category": "Nightlife",
+      "description": "Clifftop sunset stop with music on Wednesdays and Sundays.",
+      "nights": [{"days": [3, 7], "title": "Sunset & music", "time": "Evening · confirm programme"}],
+      "verification": "Official operator programme",
+      "source_url": "https://www.projectblack.co/singlefin", "source_label": "Single Fin · Project Black",
+      "official_url": "https://www.projectblack.co/whatson",
+      "note": "Wednesday and Sunday music is published by the operator. Check this week's lineup and entry arrangements."
+    },
+    {
+      "id": "cashew-tree", "name": "The Cashew Tree", "area": "Bingin, Uluwatu", "category": "Nightlife",
+      "description": "A Thursday live-music option in Bingin.",
+      "nights": [{"days": [4], "title": "Thursday live music", "time": "Evening · confirm start time"}],
+      "verification": "Secondary listing · confirm with venue",
+      "source_url": "https://thebaliguideline.com/dine/uluwatu/the-cashew-tree", "source_label": "The Bali Guideline",
+      "official_url": "https://www.instagram.com/thecashewtree.collective/",
+      "note": "Thursday music is cross-checked in venue guides; the current official social programme could not be independently read. Confirm lineup and time directly."
+    },
+    {
+      "id": "corazon", "name": "Club Corazón", "area": "Labuan Sait, Uluwatu", "category": "Nightlife",
+      "description": "Late-night club reached through Tacos Aqui.",
+      "nights": [
+        {"days": [1, 4], "title": "Perro Loco", "time": "Doors 23:00 · confirm current night"},
+        {"days": [2, 5], "title": "Rompe", "time": "Doors 23:00 · confirm current night"},
+        {"days": [3], "title": "C.R.E.M.A", "time": "Doors 23:00 · confirm current night"},
+        {"days": [7], "title": "Sunday Service", "time": "Doors 23:00 · confirm current night"}
+      ],
+      "verification": "Official page · older month label",
+      "source_url": "https://www.corazonbali.com/", "source_label": "Club Corazón",
+      "official_url": "https://www.corazonbali.com/",
+      "note": "The official weekly programme still carries an October heading. Treat these as usual nights, not a verified December lineup; check tickets before going. Saturday is not assigned here."
+    },
+    {
+      "id": "hatch", "name": "Hatch", "area": "Pecatu, Uluwatu", "category": "Nightlife",
+      "description": "Games, dance nights and changing guest lineups.",
+      "nights": [
+        {"days": [1], "title": "Ulu Riddim", "time": "Confirm doors"},
+        {"days": [2], "title": "Games Night", "time": "Confirm doors"},
+        {"days": [3], "title": "Taman × Portal", "time": "Doors 17:00"},
+        {"days": [4], "title": "Indecent", "time": "Confirm doors"},
+        {"days": [5], "title": "Guest lineup", "time": "Check dated programme"},
+        {"days": [6], "title": "Salsa Fiesta × Ulu Massive", "time": "Confirm doors"},
+        {"days": [7], "title": "GUAYEØ", "time": "Confirm doors"}
+      ],
+      "overrides": [
+        {"date": "2026-12-18", "title": "Glitz & Grime"},
+        {"date": "2026-12-19", "title": "Ulu Massive × Bodega Collective"},
+        {"date": "2026-12-21", "title": "Selecta"},
+        {"date": "2026-12-25", "title": "Special event · check programme"},
+        {"date": "2026-12-31", "title": "New Year's Eve · check programme"}
+      ],
+      "verification": "Official calendar",
+      "source_url": "https://hatchuluwatu.com/events/calendar", "source_label": "Hatch calendar",
+      "official_url": "https://hatchuluwatu.com/events/calendar",
+      "note": "Dated listings override the usual weekly night. Some calendar times are inconsistent, so confirm doors with Hatch."
+    },
+    {
+      "id": "rolling-fork", "name": "Rolling Fork", "area": "Padang Padang, Uluwatu", "category": "Nightlife",
+      "description": "Tuesday Latin music with a live band.",
+      "nights": [{"days": [2], "title": "Latino night", "time": "Confirm start time"}],
+      "verification": "Official venue programme",
+      "source_url": "https://rollingforkbali.com/group-bookings/", "source_label": "Rolling Fork",
+      "official_url": "https://rollingforkbali.com/group-bookings/",
+      "note": "Ask the venue about this week's band, table bookings and entry."
+    },
+    {
+      "id": "mexicola", "name": "Motel Mexicola Uluwatu", "area": "Bingin, Uluwatu", "category": "Nightlife",
+      "description": "The new Uluwatu venue on Jalan Pantai Bingin, not the Seminyak or Canggu location.",
+      "nights": [], "verification": "Official location · weekly nights unconfirmed",
+      "source_url": "https://motelmexicola.info/uluwatu/", "source_label": "Motel Mexicola Uluwatu",
+      "official_url": "https://motelmexicola.info/uluwatu/",
+      "note": "A fixed weekly party schedule has not been verified. Check the Uluwatu programme directly; other Mexicola locations' nights do not apply."
+    },
+    {
+      "id": "lay-day", "name": "Lay Day Uluwatu", "area": "Bingin, Uluwatu", "category": "Hostel",
+      "description": "Hostel with a pool, bar and social activities.",
+      "nights": [], "verification": "Official property · ask about current events",
+      "source_url": "https://www.staylayday.com/hotel/view/17/lay-day-uluwatu", "source_label": "Lay Day Uluwatu",
+      "official_url": "https://www.staylayday.com/hotel/view/17/lay-day-uluwatu",
+      "note": "Confirm today's activities and whether non-guests can join. No fixed pub-crawl or beer-pong weekday is assumed."
+    },
+    {
+      "id": "savaya", "name": "Savaya", "area": "Pecatu, Uluwatu", "category": "Nightlife",
+      "description": "Dated guest-DJ events; check tickets and age requirements directly.",
+      "nights": [],
+      "overrides": [
+        {"date": "2026-12-17", "title": "Lost Above"},
+        {"date": "2026-12-18", "title": "TOTEM"},
+        {"date": "2026-12-19", "title": "Vintage Culture"},
+        {"date": "2026-12-20", "title": "Jackie Hollander"},
+        {"date": "2026-12-26", "title": "Full Moon"},
+        {"date": "2026-12-27", "title": "Jan Blomqvist · live"},
+        {"date": "2026-12-31", "title": "NYE · Carl Cox / Nic Fanciulli / Prospa"}
+      ],
+      "verification": "Official dated programme",
+      "source_url": "https://www.savaya.com/", "source_label": "Savaya programme",
+      "official_url": "https://www.savaya.com/",
+      "note": "Only the listed dates are shown as events. No ticket availability, price or weekly opening promise is implied."
+    }
+  ],
+  "explore": [
+    {
+      "id": "kroya", "name": "Kroya waterfall", "area": "Sambangan · North Bali", "kind": "Guided water activities",
+      "description": "Part of the Sambangan waterfall complex, where local operators offer sliding and jumping activities.",
+      "warning": "Not in Uluwatu. Ask the local guide about current flow, access and closures. Participation is never guaranteed safe; do not enter without an on-site assessment.",
+      "source_url": "https://sambangan-buleleng.desa.id/index.php/first/artikel/277-AIR-TERJUN-ALING-ALING--KEINDAHAN-ALAM-TERSEMBUNYI-DI-DESA-SAMBANGAN",
+      "source_label": "Sambangan village", "verification": "Village information · confirm local conditions"
+    },
+    {
+      "id": "kembar-pucuk", "name": "Kembar & Pucuk waterfalls", "area": "Sambangan · North Bali", "kind": "Guided water activities",
+      "description": "Other activity sites in the Sambangan complex, separate from the main Aling-Aling waterfall.",
+      "warning": "Not in Uluwatu. Use the local operator; rain and water flow can close activities. No jumping heights, safe tides or jump instructions are provided here.",
+      "source_url": "https://sambangan-buleleng.desa.id/index.php/first/artikel/277-AIR-TERJUN-ALING-ALING--KEINDAHAN-ALAM-TERSEMBUNYI-DI-DESA-SAMBANGAN",
+      "source_label": "Sambangan village", "verification": "Village information · confirm local conditions"
+    },
+    {
+      "id": "aling-aling", "name": "Aling-Aling waterfall", "area": "Sambangan · North Bali", "kind": "Waterfall viewpoint",
+      "description": "Visit the main waterfall as a viewpoint; do not confuse it with the nearby managed activity sites.",
+      "warning": "Not a jumping recommendation. Follow local signs and guides; slippery paths and changing flows remain hazards.",
+      "source_url": "https://sambangan-buleleng.desa.id/index.php/first/artikel/277-AIR-TERJUN-ALING-ALING--KEINDAHAN-ALAM-TERSEMBUNYI-DI-DESA-SAMBANGAN",
+      "source_label": "Sambangan village", "verification": "Village information"
+    },
+    {
+      "id": "mahana-point", "name": "Mahana Point", "area": "Nusa Ceningan · island trip", "kind": "Cliff-jump venue · verify access",
+      "description": "Travel guides describe an operator-run coastal jumping platform here. Current platform operation has not been independently confirmed.",
+      "warning": "Not in Uluwatu; island transport is needed. Contact the operator before travelling. Do not jump if unmanaged or closed; swell, depth, rocks and access can make entry or exit dangerous.",
+      "source_url": "https://accessiapass.com/en/blog/mahana-point-nusa-ceningan-lompat-tebing-bar-surf-di-tepi-karang",
+      "source_label": "Accessia travel guide", "verification": "Secondary guide · operation unconfirmed"
+    },
+    {
+      "id": "blue-lagoon", "name": "Blue Lagoon viewpoint", "area": "Nusa Ceningan · island trip", "kind": "Viewpoint only",
+      "description": "A coastal viewpoint, not an approved jumping location in this guide.",
+      "warning": "Travel reports describe unreliable jumping access. Stay back from cliff edges; do not use this listing as permission to jump or swim.",
+      "source_url": "https://discoverlembongan.com/blue-lagoon-ceningan",
+      "source_label": "Discover Lembongan", "verification": "Secondary travel report"
+    }
+  ]
+}

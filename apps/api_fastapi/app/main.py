@@ -29,6 +29,7 @@ from app.modules.admin.router import router as admin_router
 from app.modules.alerts.router import router as alerts_router
 from app.modules.auth.router import router as auth_router
 from app.modules.billing.router import router as billing_router
+from app.modules.community.router import router as community_router
 from app.modules.forecasts.router import router as forecasts_router
 from app.modules.messages.router import router as messages_router
 from app.modules.notifications.router import router as notifications_router
@@ -365,6 +366,7 @@ app.include_router(public_router, prefix="/api/v1")
 app.include_router(forecasts_router, prefix="/api/v1")
 app.include_router(social_router, prefix="/api/v1")
 app.include_router(messages_router, prefix="/api/v1")
+app.include_router(community_router, prefix="/api/v1")
 app.include_router(notifications_router, prefix="/api/v1")
 app.include_router(trips_router, prefix="/api/v1")
 app.include_router(alerts_router, prefix="/api/v1")
