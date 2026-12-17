@@ -7,6 +7,30 @@ RSVPs or attendance are seeded.
 
 ## Guide maintenance
 
+The Community header now has an always-visible Uluwatu / Bali location dropdown
+on phone and desktop, with a disabled "More spots coming soon" item. What's on
+is a Monday–Sunday agenda with week navigation, compact venue descriptions, and
+full attribution/verification notes behind a place-details tap.
+
+Official dated programmes from Savaya and Hatch now refresh in the existing
+Render backend every six hours, independently of browser visits. No new provider,
+AI subscription, social-media credentials or separate assistant automation is
+needed. The worker is enabled by default on Render (RENDER_SERVICE_ID) and can be
+disabled with COMMUNITY_LINEUP_UPDATES_ENABLED=false. It respects robots.txt,
+uses fixed HTTPS URLs without redirects, bounds response size/time, serializes
+workers with a file lock and atomically persists public results in the data disk.
+Each venue refresh is independent. Failures never renew success timestamps;
+after 24 hours old imported lineups are removed rather than resurrecting older
+seeded DJ names. Usual weekly nights remain separate from dated programmes.
+Only official programme titles are imported; a branded night is not labelled as
+a DJ name. Unsupported venues still require checking the current programme.
+The authenticated guide returns programme source links, check timestamps and
+per-source status; its request path performs no third-party network fetches.
+
+Tests in test_community_lineups.py exercise source formats, date windows,
+deduplication, failures, cancellation/removal semantics and cache expiry. Both
+parsers were also exercised read-only against their actual public calendars.
+
 Data lives in `apps/api_fastapi/app/data/community_guide.json`, served by the
 authenticated `/api/v1/community/guide` endpoint. Each listing has attribution,
 a verification qualifier and the guide's actual web-check date. Bali dates use

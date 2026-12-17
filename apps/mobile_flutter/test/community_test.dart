@@ -11,6 +11,7 @@ import 'package:mobile_flutter/core/network/surf_repository.dart';
 import 'package:mobile_flutter/core/theme/app_theme.dart';
 import 'package:mobile_flutter/features/community/community_api.dart';
 import 'package:mobile_flutter/features/community/community_page.dart';
+import 'package:mobile_flutter/features/community/community_calendar.dart';
 import 'package:mobile_flutter/features/trips/trips_page.dart';
 
 import 'auth_session_test.dart' show MemorySessions, FakeTransport, body;
@@ -138,23 +139,31 @@ void main() {
         width: width,
         scale: width == 320 ? 1.3 : 1,
       );
-      expect(find.text('Find your people. Make a plan.'), findsOneWidget);
-      final today = baliNow(DateTime.now());
-      await tester.scrollUntilVisible(
-        find.text('Today ${today.day}/${today.month}'),
-        180,
-        scrollable: find.byType(Scrollable).first,
+      expect(find.text('Your week in Uluwatu'), findsOneWidget);
+      expect(find.text('Monday'), findsOneWidget);
+      expect(find.byTooltip('Choose community'), findsOneWidget);
+      final header = tester.getRect(find.byType(AppBar));
+      final location = tester.getRect(find.byTooltip('Choose community'));
+      expect(location.bottom, lessThanOrEqualTo(header.bottom));
+      await tester.tap(find.byTooltip('Choose community'));
+      await tester.pumpAndSettle();
+      expect(find.text('More spots coming soon'), findsOneWidget);
+      final item = tester.widget<PopupMenuItem<String>>(
+        find.ancestor(
+          of: find.text('More spots coming soon'),
+          matching: find.byType(PopupMenuItem<String>),
+        ),
       );
-      expect(
-        find.widgetWithText(ChoiceChip, 'Today ${today.day}/${today.month}'),
-        findsOneWidget,
-      );
+      expect(item.enabled, isFalse);
+      await tester.tap(find.byType(CheckedPopupMenuItem<String>));
+      await tester.pumpAndSettle();
+      expect(find.text('More spots coming soon'), findsNothing);
       expect(room.travelReads, 0);
       expect(room.historyReads, 0);
       await tester.ensureVisible(find.text('Explore'));
       await tester.tap(find.text('Explore'));
       await tester.pumpAndSettle();
-      expect(find.text('Go beyond the usual.'), findsOneWidget);
+      expect(find.text('Explore Bali'), findsOneWidget);
       expect(
         find.textContaining('No verified cliff-jump operator'),
         findsOneWidget,
@@ -230,5 +239,35 @@ void main() {
     held.complete(body({'user_id': 'old-account', 'joined': true}));
     await expectLater(response, throwsA(isA<AccountSessionChangedException>()));
     container.dispose();
+  });
+
+  test('Calendar always starts on Monday across month and year boundaries', () {
+    expect(
+      communityWeekStart(DateTime.utc(2027, 1, 1)),
+      DateTime.utc(2026, 12, 28),
+    );
+    expect(
+      communityWeekStart(DateTime.utc(2026, 12, 20), 1),
+      DateTime.utc(2026, 12, 21),
+    );
+  });
+
+  testWidgets('Calendar reveals every weekday and opens details only on tap', (
+    tester,
+  ) async {
+    await _showCommunity(tester, _Room());
+    expect(
+      find.textContaining('The official weekly programme still carries'),
+      findsNothing,
+    );
+    for (final day in communityWeekdays) {
+      await tester.scrollUntilVisible(
+        find.text(day),
+        160,
+        scrollable: find.byType(Scrollable).first,
+      );
+      expect(find.text(day), findsOneWidget);
+    }
+    await tester.pumpWidget(const SizedBox.shrink());
   });
 }

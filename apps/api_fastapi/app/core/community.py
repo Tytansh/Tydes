@@ -28,8 +28,13 @@ def room_metadata(room_id: str) -> dict:
 
 
 @lru_cache(maxsize=1)
-def guide() -> dict:
+def _guide_base() -> dict:
     return json.loads((Path(__file__).parents[1] / "data" / "community_guide.json").read_text())
+
+
+def guide() -> dict:
+    from app.core.community_lineups import apply_lineups
+    return apply_lineups(_guide_base())
 
 
 def message_id(room_id: str, user_id: str, client_id: str) -> str:

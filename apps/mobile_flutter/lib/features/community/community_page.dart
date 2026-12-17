@@ -13,6 +13,7 @@ import '../../core/widgets/retained_tab_stack.dart';
 import '../social/social_profile.dart';
 import '../trips/trips_page.dart';
 import 'community_api.dart';
+import 'community_calendar.dart';
 
 class CommunityPage extends ConsumerStatefulWidget {
   const CommunityPage({super.key});
@@ -27,16 +28,62 @@ class _CommunityPageState extends ConsumerState<CommunityPage> {
     final revision = ref.watch(accountSessionRevisionProvider);
     return Scaffold(
       appBar: AppBar(
-        title: const Text('Community'),
+        title: const FittedBox(
+          fit: BoxFit.scaleDown,
+          alignment: Alignment.centerLeft,
+          child: Text('Community'),
+        ),
         actions: [
-          if (MediaQuery.sizeOf(context).width >= 480)
-            const Padding(
-              padding: EdgeInsets.only(right: 18),
-              child: Chip(
-                avatar: Icon(Icons.location_on_outlined, size: 16),
-                label: Text('Uluwatu · Bali'),
+          Padding(
+            padding: const EdgeInsets.only(right: 8),
+            child: PopupMenuButton<String>(
+              tooltip: 'Choose community',
+              onSelected: (_) {},
+              itemBuilder: (_) => const [
+                CheckedPopupMenuItem(
+                  value: 'uluwatu',
+                  checked: true,
+                  child: Text('Uluwatu · Bali'),
+                ),
+                PopupMenuItem<String>(
+                  enabled: false,
+                  child: Text('More spots coming soon'),
+                ),
+              ],
+              child: Container(
+                constraints: BoxConstraints(
+                  maxWidth: MediaQuery.sizeOf(context).width < 360 ? 158 : 190,
+                ),
+                padding: const EdgeInsets.symmetric(
+                  horizontal: 10,
+                  vertical: 10,
+                ),
+                decoration: BoxDecoration(
+                  border: Border.all(
+                    color: Theme.of(context).colorScheme.outlineVariant,
+                  ),
+                  borderRadius: BorderRadius.circular(12),
+                ),
+                child: const Row(
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    Icon(Icons.location_on_outlined, size: 16),
+                    SizedBox(width: 5),
+                    Flexible(
+                      child: Text(
+                        'Uluwatu · Bali',
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                        style: TextStyle(fontSize: 14),
+                      ),
+                    ),
+                    SizedBox(width: 4),
+                    Icon(Icons.expand_more, size: 18),
+                  ],
+                ),
               ),
             ),
+          ),
         ],
       ),
       body: Column(
@@ -101,21 +148,12 @@ class _CommunityPageState extends ConsumerState<CommunityPage> {
   }
 }
 
-const _days = ['Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat', 'Sun'];
-
-class _GuidePage extends ConsumerStatefulWidget {
+class _GuidePage extends ConsumerWidget {
   const _GuidePage({this.explore = false});
   final bool explore;
-  @override
-  ConsumerState<_GuidePage> createState() => _GuidePageState();
-}
-
-class _GuidePageState extends ConsumerState<_GuidePage> {
-  late DateTime _date = baliNow(DateTime.now());
-  String _category = 'All';
 
   @override
-  Widget build(BuildContext context) => ref
+  Widget build(BuildContext context, WidgetRef ref) => ref
       .watch(communityGuideProvider)
       .when(
         loading: () =>
@@ -123,157 +161,51 @@ class _GuidePageState extends ConsumerState<_GuidePage> {
         error: (error, _) =>
             _LoadError(error, () => ref.invalidate(communityGuideProvider)),
         data: (guide) {
-          final now = baliNow(DateTime.now());
-          final checked = DateTime.tryParse(
-            guide['checked_on'] as String? ?? '',
-          );
-          final stale = checked == null || now.difference(checked).inDays > 30;
-          final rows = guideRows(guide, _date)
-              .where((v) => _category == 'All' || v['category'] == _category)
-              .toList();
-          final unscheduled = (guide['venues'] as List).where(
-            (v) =>
-                (v['nights'] as List).isEmpty &&
-                (v['overrides'] as List? ?? const []).isEmpty &&
-                (_category == 'All' || v['category'] == _category),
-          );
-          return RefreshIndicator(
-            onRefresh: () async {
-              ref.invalidate(communityGuideProvider);
-              await ref.read(communityGuideProvider.future);
-            },
-            child: ListView(
-              key: PageStorageKey(
-                widget.explore ? 'community-explore' : 'community-nights',
-              ),
-              padding: const EdgeInsets.fromLTRB(16, 8, 16, 32),
-              children: [
-                _Panel(
-                  child: Column(
-                    crossAxisAlignment: CrossAxisAlignment.start,
-                    children: [
-                      Text(
-                        'ULUWATU / BALI',
-                        style: TextStyle(
-                          color: Theme.of(context).colorScheme.primary,
-                          fontWeight: FontWeight.w800,
-                          letterSpacing: 1.5,
-                        ),
-                      ),
-                      const SizedBox(height: 10),
-                      Text(
-                        widget.explore
-                            ? 'Go beyond the usual.'
-                            : 'Find your people. Make a plan.',
-                        style: Theme.of(context).textTheme.headlineSmall
-                            ?.copyWith(fontWeight: FontWeight.w800),
-                      ),
-                      const SizedBox(height: 8),
-                      Text(
-                        widget.explore
-                            ? 'Cliff and waterfall ideas across Bali. Locations outside Uluwatu are clearly marked.'
-                            : 'Sunsets, music and hostel hangouts. Start in Uluwatu; meet the community in Chat.',
-                      ),
-                    ],
-                  ),
-                ),
-                const SizedBox(height: 16),
-                if (stale)
-                  const _Notice(
-                    icon: Icons.update,
-                    text:
-                        'This guide needs a fresh check. Confirm every programme and access detail directly before making plans.',
-                  ),
-                if (widget.explore) ...[
-                  const _Notice(
-                    icon: Icons.warning_amber_rounded,
-                    text:
-                        'No verified cliff-jump operator in Uluwatu is listed yet. These are travel ideas, not safety advice or permission to jump. A surf or tide forecast cannot establish safe jumping conditions.',
-                  ),
-                  for (final raw in guide['explore'] as List)
-                    _ExploreCard(
-                      Map<String, dynamic>.from(raw as Map),
+          Future<void> refresh() async {
+            ref.invalidate(communityGuideProvider);
+            await ref.read(communityGuideProvider.future);
+          }
+
+          if (!explore) {
+            return CommunityCalendar(
+              guide: guide,
+              onRefresh: refresh,
+              onVenue: (row) => showModalBottomSheet<void>(
+                context: context,
+                isScrollControlled: true,
+                showDragHandle: true,
+                builder: (context) => SafeArea(
+                  child: SingleChildScrollView(
+                    padding: const EdgeInsets.all(16),
+                    child: _VenueCard(
+                      row,
                       checked: guide['checked_on'] as String,
                     ),
-                ] else ...[
-                  const _SectionTitle('Pick a day'),
-                  const Text('Bali local time · WITA (UTC+8)'),
-                  const SizedBox(height: 10),
-                  SingleChildScrollView(
-                    scrollDirection: Axis.horizontal,
-                    child: Row(
-                      children: [
-                        for (var offset = 0; offset < 7; offset++)
-                          Builder(
-                            builder: (context) {
-                              final date = DateTime.utc(
-                                now.year,
-                                now.month,
-                                now.day,
-                              ).add(Duration(days: offset));
-                              return Padding(
-                                padding: const EdgeInsets.only(right: 8),
-                                child: ChoiceChip(
-                                  selected:
-                                      communityDate(_date) ==
-                                      communityDate(date),
-                                  label: Text(
-                                    '${offset == 0 ? 'Today' : _days[date.weekday - 1]} ${date.day}/${date.month}',
-                                    textAlign: TextAlign.center,
-                                  ),
-                                  onSelected: (_) =>
-                                      setState(() => _date = date),
-                                ),
-                              );
-                            },
-                          ),
-                      ],
-                    ),
                   ),
-                  const SizedBox(height: 10),
-                  Wrap(
-                    spacing: 8,
-                    children: [
-                      for (final category in ['All', 'Nightlife', 'Hostel'])
-                        FilterChip(
-                          label: Text(category),
-                          selected: _category == category,
-                          onSelected: (_) =>
-                              setState(() => _category = category),
-                        ),
-                    ],
-                  ),
-                  const SizedBox(height: 8),
-                  _Notice(
-                    icon: Icons.info_outline,
-                    text: guide['notice'] as String,
-                  ),
-                  if (rows.isEmpty)
-                    const _Panel(
-                      child: Text(
-                        'No verified night listed for this day and filter. Check the venue programmes below or ask the community.',
-                      ),
-                    ),
-                  for (final row in rows)
-                    _VenueCard(row, checked: guide['checked_on'] as String),
-                  if (unscheduled.isNotEmpty) ...[
-                    const _SectionTitle('Check the current programme'),
-                    const Text(
-                      'These places have no verified fixed weekly night in this guide.',
-                    ),
-                    const SizedBox(height: 8),
-                    for (final row in unscheduled)
-                      _VenueCard(
-                        Map<String, dynamic>.from(row as Map),
-                        checked: guide['checked_on'] as String,
-                      ),
-                  ],
-                ],
-                const SizedBox(height: 12),
-                Text(
-                  'Web sources checked ${guide['checked_on']}. Not a venue confirmation. No invented RSVPs or attendance.',
-                  style: Theme.of(context).textTheme.bodySmall,
                 ),
+              ),
+            );
+          }
+          return RefreshIndicator(
+            onRefresh: refresh,
+            child: ListView(
+              key: const PageStorageKey('community-explore'),
+              padding: const EdgeInsets.fromLTRB(16, 8, 16, 32),
+              children: [
+                const _SectionTitle('Explore Bali'),
+                const Text(
+                  'Cliffs, waterfalls and island trips. Check access before travelling.',
+                ),
+                const _Notice(
+                  icon: Icons.warning_amber_rounded,
+                  text:
+                      'No verified cliff-jump operator in Uluwatu is listed yet. These are travel ideas, not permission to jump. A surf or tide forecast cannot establish safe jumping conditions.',
+                ),
+                for (final raw in guide['explore'] as List)
+                  _ExploreCard(
+                    Map<String, dynamic>.from(raw as Map),
+                    checked: guide['checked_on'] as String,
+                  ),
               ],
             ),
           );
@@ -381,6 +313,11 @@ class _VenueCard extends StatelessWidget {
             ),
           ],
           const SizedBox(height: 10),
+          if (row['lineup_checked_at'] != null)
+            Text(
+              'Programme checked ${row['lineup_checked_at']} · official calendar',
+              style: Theme.of(context).textTheme.bodySmall,
+            ),
           Text(row['description'] as String),
           const SizedBox(height: 8),
           Text(row['note'] as String),
@@ -394,7 +331,10 @@ class _VenueCard extends StatelessWidget {
             runSpacing: 4,
             children: [
               TextButton.icon(
-                onPressed: () => _open(context, row['official_url'] as String),
+                onPressed: () => _open(
+                  context,
+                  (row['lineup_source_url'] ?? row['official_url']) as String,
+                ),
                 icon: const Icon(Icons.open_in_new, size: 16),
                 label: const Text('Venue programme'),
               ),

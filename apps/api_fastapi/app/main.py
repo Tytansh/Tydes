@@ -163,6 +163,7 @@ async def lifespan(_app: FastAPI):
     geometry_task = asyncio.create_task(backfill_recent_media_geometry())
     alert_task = asyncio.create_task(_alert_evaluation_loop())
     push_task = asyncio.create_task(_push_delivery_loop())
+    lineup_task = asyncio.create_task(_community_lineup_loop())
     try:
         yield
     finally:
@@ -170,6 +171,9 @@ async def lifespan(_app: FastAPI):
         cleanup_task.cancel()
         alert_task.cancel()
         push_task.cancel()
+        lineup_task.cancel()
+        with suppress(asyncio.CancelledError):
+            await lineup_task
         with suppress(asyncio.CancelledError):
             await push_task
         with suppress(asyncio.CancelledError):
@@ -180,6 +184,19 @@ async def lifespan(_app: FastAPI):
             await cleanup_task
         from app.core.database import close_database_pools
         await asyncio.to_thread(close_database_pools)
+
+
+async def _community_lineup_loop() -> None:
+    from app.core.community_lineups import enabled, refresh_public_lineups
+    while True:
+        if enabled():
+            try:
+                await asyncio.to_thread(refresh_public_lineups)
+            except asyncio.CancelledError:
+                raise
+            except Exception:
+                logger.warning("Community programme refresh unavailable")
+        await asyncio.sleep(6 * 60 * 60)
 
 
 def _media_cleanup_interval_seconds() -> int:
