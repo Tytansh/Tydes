@@ -23,8 +23,34 @@ class CommunityPage extends ConsumerStatefulWidget {
 
 class _CommunityPageState extends ConsumerState<CommunityPage> {
   int _section = 0;
+  Timer? _guideTimer;
+
+  @override
+  void initState() {
+    super.initState();
+    _guideTimer = Timer.periodic(const Duration(minutes: 15), (_) {
+      if (mounted &&
+          _section == 0 &&
+          ref.read(currentTabProvider) == 2 &&
+          WidgetsBinding.instance.lifecycleState == AppLifecycleState.resumed &&
+          TickerMode.valuesOf(context).enabled &&
+          (ModalRoute.of(context)?.isCurrent ?? true)) {
+        ref.invalidate(communityGuideProvider);
+      }
+    });
+  }
+
+  @override
+  void dispose() {
+    _guideTimer?.cancel();
+    super.dispose();
+  }
+
   @override
   Widget build(BuildContext context) {
+    ref.listen<int>(currentTabProvider, (previous, next) {
+      if (next == 2 && previous != 2) ref.invalidate(communityGuideProvider);
+    });
     final revision = ref.watch(accountSessionRevisionProvider);
     return Scaffold(
       appBar: AppBar(

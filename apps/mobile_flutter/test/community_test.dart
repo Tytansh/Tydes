@@ -7,6 +7,7 @@ import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:mobile_flutter/core/network/api_models.dart';
+import 'package:mobile_flutter/app/router.dart';
 import 'package:mobile_flutter/core/network/surf_repository.dart';
 import 'package:mobile_flutter/core/theme/app_theme.dart';
 import 'package:mobile_flutter/features/community/community_api.dart';
@@ -26,12 +27,15 @@ CommunityJson fixtureGuide() =>
 
 class _Room {
   bool joined = false, failSend = false;
-  int historyReads = 0, travelReads = 0;
+  int historyReads = 0, travelReads = 0, guideReads = 0;
   final sends = <CommunityJson>[];
   final messages = <CommunityJson>[];
   Completer<CommunityJson>? held;
   late final api = CommunityApi((method, path, payload) async {
-    if (path == '/guide') return fixtureGuide();
+    if (path == '/guide') {
+      guideReads++;
+      return fixtureGuide();
+    }
     if (path.endsWith('/join')) {
       expect(payload, {'accept_rules': true});
       joined = true;
@@ -251,6 +255,30 @@ void main() {
       DateTime.utc(2026, 12, 21),
     );
   });
+
+  testWidgets(
+    'Visible calendar refreshes; hidden Community makes no scheduled requests',
+    (tester) async {
+      final room = _Room();
+      final container = await _showCommunity(tester, room);
+      tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.resumed);
+      container.read(currentTabProvider.notifier).state = 2;
+      await tester.pumpAndSettle();
+      final opened = room.guideReads;
+      await tester.pump(const Duration(minutes: 15));
+      await tester.pumpAndSettle();
+      expect(room.guideReads, opened + 1);
+      container.read(currentTabProvider.notifier).state = 0;
+      await tester.pumpAndSettle();
+      await tester.pump(const Duration(minutes: 15));
+      await tester.pumpAndSettle();
+      expect(room.guideReads, opened + 1);
+      container.read(currentTabProvider.notifier).state = 2;
+      await tester.pumpAndSettle();
+      expect(room.guideReads, opened + 2);
+      await tester.pumpWidget(const SizedBox.shrink());
+    },
+  );
 
   testWidgets('Calendar reveals every weekday and opens details only on tap', (
     tester,

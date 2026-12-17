@@ -26,6 +26,8 @@ Only official programme titles are imported; a branded night is not labelled as
 a DJ name. Unsupported venues still require checking the current programme.
 The authenticated guide returns programme source links, check timestamps and
 per-source status; its request path performs no third-party network fetches.
+The client refreshes that shared guide on re-entering Community, and every 15
+minutes while the calendar is visible and foregrounded. Hidden tabs do not poll.
 
 Tests in test_community_lineups.py exercise source formats, date windows,
 deduplication, failures, cancellation/removal semantics and cache expiry. Both
