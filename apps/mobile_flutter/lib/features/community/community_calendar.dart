@@ -62,6 +62,8 @@ class _CommunityCalendarState extends State<CommunityCalendar> {
     final checked = DateTime.tryParse('${guide['checked_on']}T00:00:00Z');
     final unscheduled = (guide['venues'] as List).where(
       (v) =>
+          v['category'] != 'Hostel' &&
+          (v['recommended_days'] as List? ?? const []).isEmpty &&
           (v['nights'] as List).isEmpty &&
           (v['overrides'] as List? ?? const []).isEmpty &&
           (_category == 'All' || v['category'] == _category),
@@ -176,7 +178,7 @@ class _CommunityCalendarState extends State<CommunityCalendar> {
           Text(
             refreshed > 0
                 ? 'Automatic programmes: $refreshed venues · tap for details'
-                : 'Usual weekly nights · tap a place for details',
+                : 'Local picks & usual weekly nights · tap for details',
             style: Theme.of(context).textTheme.bodySmall,
           ),
           const SizedBox(height: 12),
@@ -198,6 +200,26 @@ class _CommunityCalendarState extends State<CommunityCalendar> {
                 );
               },
             ),
+          if (_category != 'Nightlife') ...[
+            const SizedBox(height: 8),
+            Text(
+              'Hostels & surf stays',
+              style: Theme.of(
+                context,
+              ).textTheme.titleMedium?.copyWith(fontWeight: FontWeight.w700),
+            ),
+            const Text(
+              'Browse places to stay. Confirm availability and guest access directly.',
+            ),
+            for (final venue in (guide['venues'] as List).where(
+              (v) => v['category'] == 'Hostel',
+            ))
+              _VenueRow(
+                key: ValueKey('stay-${venue['id']}'),
+                row: Map<String, dynamic>.from(venue as Map),
+                onVenue: widget.onVenue,
+              ),
+          ],
           if (unscheduled.isNotEmpty) ...[
             const SizedBox(height: 8),
             Text(
@@ -317,7 +339,7 @@ class _DayCard extends StatelessWidget {
 }
 
 class _VenueRow extends StatelessWidget {
-  const _VenueRow({required this.row, required this.onVenue});
+  const _VenueRow({super.key, required this.row, required this.onVenue});
   final CommunityJson row;
   final ValueChanged<CommunityJson> onVenue;
   @override
@@ -360,8 +382,12 @@ class _VenueRow extends StatelessWidget {
                               : row['lineup_checked_at'] != null
                               ? ' · auto-updated'
                               : ''}'
+                        : row['recommended'] == true
+                        ? 'Local recommendation · confirm tonight'
                         : title != null
                         ? 'Usual weekly night'
+                        : row['category'] == 'Hostel'
+                        ? (row['stay_style'] as String? ?? 'Hostel')
                         : 'Check current programme',
                     style: TextStyle(
                       fontSize: 12,

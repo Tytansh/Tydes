@@ -89,6 +89,11 @@ List<CommunityJson> guideRows(CommunityJson guide, DateTime date) {
   final day = communityDate(date);
   for (final raw in (guide['venues'] as List? ?? const [])) {
     final venue = Map<String, dynamic>.from(raw as Map);
+    final recommendedDays = venue['recommended_days'] as List?;
+    if (recommendedDays != null && !recommendedDays.contains(date.weekday)) {
+      continue;
+    }
+    final recommendation = recommendedDays != null;
     final overrides = (venue['overrides'] as List? ?? const []).where(
       (item) => item['date'] == day,
     );
@@ -97,17 +102,24 @@ List<CommunityJson> guideRows(CommunityJson guide, DateTime date) {
         ...venue,
         ...Map<String, dynamic>.from(overrides.first as Map),
         'dated': true,
+        'recommended': recommendation,
       });
       continue;
     }
+    var matched = false;
     for (final night in (venue['nights'] as List? ?? const [])) {
       if ((night['days'] as List).contains(date.weekday)) {
         result.add({
           ...venue,
           ...Map<String, dynamic>.from(night as Map),
           'dated': false,
+          'recommended': recommendation,
         });
+        matched = true;
       }
+    }
+    if (recommendation && !matched) {
+      result.add({...venue, 'dated': false, 'recommended': true});
     }
   }
   return result;

@@ -122,15 +122,90 @@ void main() {
       friday.singleWhere((v) => v['id'] == 'hatch')['title'],
       'Glitz & Grime',
     );
-    expect(friday.singleWhere((v) => v['id'] == 'savaya')['title'], 'TOTEM');
-    expect(friday.any((v) => v['id'] == 'mexicola'), isFalse);
+    expect(friday.any((v) => v['id'] == 'savaya'), isFalse);
+    expect(
+      friday.singleWhere((v) => v['id'] == 'mexicola')['recommended'],
+      isTrue,
+    );
     expect(
       guideRows(guide, DateTime(2027, 1, 18)).any((v) => v['id'] == 'savaya'),
-      isFalse,
+      isTrue,
     );
     final sunday = guideRows(guide, DateTime(2026, 12, 20));
     expect(sunday.any((v) => v['id'] == 'single-fin'), isTrue);
   });
+
+  test('curated nightlife matches every day, including dated feed overrides', () {
+    final guide = fixtureGuide();
+    final expected = [
+      {'savaya', 'il-salotto', 'mexicola'},
+      {'corazon', 'hatch', 'rolling-fork'},
+      {'tabu', 'single-fin'},
+      {'cashew-tree', 'mexicola', 'hatch', 'ulu-cliffhouse', 'corazon'},
+      {'tabu', 'lolas', 'mexicola', 'hatch', 'corazon', 'mana'},
+      {'ulu-cliffhouse', 'tabu', 'mexicola', 'hatch', 'corazon'},
+      {'single-fin', 'savaya'},
+    ];
+    for (var day = 0; day < 7; day++) {
+      final rows = guideRows(
+        guide,
+        DateTime.utc(2026, 12, 14 + day),
+      ).where((v) => v['category'] == 'Nightlife');
+      expect(rows.map((v) => v['id']).toSet(), expected[day]);
+      expect(rows.every((v) => v['recommended'] == true), isTrue);
+    }
+    // A non-selected Monday Hatch override must not add another nightlife pick.
+    expect(
+      guideRows(
+        guide,
+        DateTime.utc(2026, 12, 21),
+      ).any((v) => v['id'] == 'hatch'),
+      isFalse,
+    );
+    expect(
+      guideRows(
+        guide,
+        DateTime.utc(2026, 12, 20),
+      ).singleWhere((v) => v['id'] == 'savaya')['title'],
+      'Jackie Hollander',
+    );
+  });
+
+  testWidgets(
+    'Hostels directory includes social hostels and accurate surf stays',
+    (tester) async {
+      await tester.pumpWidget(
+        MaterialApp(
+          home: Scaffold(
+            body: CommunityCalendar(
+              guide: fixtureGuide(),
+              onRefresh: () async {},
+              onVenue: (_) {},
+            ),
+          ),
+        ),
+      );
+      await tester.tap(find.text('Hostels'));
+      await tester.pumpAndSettle();
+      for (final id in [
+        'lay-day',
+        'mad-monkey',
+        'lazy-lama',
+        'rapture-padang-padang',
+        'dreamsea-uluwatu',
+      ]) {
+        final stay = find.byKey(ValueKey('stay-$id'));
+        await tester.scrollUntilVisible(
+          stay,
+          250,
+          scrollable: find.byType(Scrollable).first,
+        );
+        expect(stay, findsOneWidget);
+      }
+      expect(find.text('Cliffside surf stay'), findsOneWidget);
+      expect(tester.takeException(), isNull);
+    },
+  );
 
   for (final width in [320.0, 390.0, 1200.0]) {
     testWidgets('Community guide, explore and travel fit $width pixels', (

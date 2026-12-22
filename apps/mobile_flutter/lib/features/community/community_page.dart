@@ -315,7 +315,7 @@ class _VenueCard extends StatelessWidget {
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
           Text(
-            '${row['category']} · ${row['area']}',
+            '${row['stay_style'] ?? row['category']} · ${row['area']}',
             style: Theme.of(context).textTheme.bodySmall,
           ),
           const SizedBox(height: 8),
@@ -339,6 +339,10 @@ class _VenueCard extends StatelessWidget {
             ),
           ],
           const SizedBox(height: 10),
+          if (row['recommended'] == true)
+            const Text(
+              'Local recommendation · confirm tonight’s programme directly.',
+            ),
           if (row['lineup_checked_at'] != null)
             Text(
               'Programme checked ${row['lineup_checked_at']} · official calendar',
@@ -349,7 +353,7 @@ class _VenueCard extends StatelessWidget {
           Text(row['note'] as String),
           const SizedBox(height: 12),
           Text(
-            '${row['verification']} · checked $checked',
+            '${row['verification']} · checked ${row['source_checked_on'] ?? checked}',
             style: Theme.of(context).textTheme.bodySmall,
           ),
           Wrap(
@@ -362,7 +366,11 @@ class _VenueCard extends StatelessWidget {
                   (row['lineup_source_url'] ?? row['official_url']) as String,
                 ),
                 icon: const Icon(Icons.open_in_new, size: 16),
-                label: const Text('Venue programme'),
+                label: Text(
+                  row['category'] == 'Hostel'
+                      ? 'Official property'
+                      : 'Venue programme',
+                ),
               ),
               TextButton(
                 onPressed: () => _open(context, row['source_url'] as String),

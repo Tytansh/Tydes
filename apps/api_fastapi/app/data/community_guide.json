@@ -3,10 +3,11 @@
   "region": "Bali",
   "checked_on": "2026-12-17",
   "timezone": "Asia/Makassar",
-  "notice": "An independent guide, not a venue partnership. Weekly nights are usual programmes, not confirmed events. Check the venue before travelling; entry rules and lineups can change.",
+  "notice": "An independent guide, not a venue partnership. Local recommendations are TYDES community picks, not guaranteed parties or DJ bookings. Published weekly programmes and dated lineups are labelled separately. Confirm tonight's programme, entry and guest access directly.",
   "venues": [
     {
       "id": "single-fin", "name": "Single Fin", "area": "Suluban, Uluwatu", "category": "Nightlife",
+      "recommended_days": [3, 7],
       "description": "Clifftop sunset stop with music on Wednesdays and Sundays.",
       "nights": [{"days": [3, 7], "title": "Sunset & music", "time": "Evening · confirm programme"}],
       "verification": "Official operator programme",
@@ -16,6 +17,7 @@
     },
     {
       "id": "cashew-tree", "name": "The Cashew Tree", "area": "Bingin, Uluwatu", "category": "Nightlife",
+      "recommended_days": [4],
       "description": "A Thursday live-music option in Bingin.",
       "nights": [{"days": [4], "title": "Thursday live music", "time": "Evening · confirm start time"}],
       "verification": "Secondary listing · confirm with venue",
@@ -25,6 +27,7 @@
     },
     {
       "id": "corazon", "name": "Club Corazón", "area": "Labuan Sait, Uluwatu", "category": "Nightlife",
+      "recommended_days": [2, 4, 5, 6],
       "description": "Late-night club reached through Tacos Aqui.",
       "nights": [
         {"days": [1, 4], "title": "Perro Loco", "time": "Doors 23:00 · confirm current night"},
@@ -35,10 +38,11 @@
       "verification": "Official page · older month label",
       "source_url": "https://www.corazonbali.com/", "source_label": "Club Corazón",
       "official_url": "https://www.corazonbali.com/",
-      "note": "The official weekly programme still carries an October heading. Treat these as usual nights, not a verified December lineup; check tickets before going. Saturday is not assigned here."
+      "note": "The official weekly programme still carries an October heading. Local recommended days are not a verified December lineup; Saturday is a community pick without a confirmed recurring programme. Check tickets before going."
     },
     {
       "id": "hatch", "name": "Hatch", "area": "Pecatu, Uluwatu", "category": "Nightlife",
+      "recommended_days": [2, 4, 5, 6],
       "description": "Games, dance nights and changing guest lineups.",
       "nights": [
         {"days": [1], "title": "Ulu Riddim", "time": "Confirm doors"},
@@ -63,6 +67,7 @@
     },
     {
       "id": "rolling-fork", "name": "Rolling Fork", "area": "Padang Padang, Uluwatu", "category": "Nightlife",
+      "recommended_days": [2],
       "description": "Tuesday Latin music with a live band.",
       "nights": [{"days": [2], "title": "Latino night", "time": "Confirm start time"}],
       "verification": "Official venue programme",
@@ -72,7 +77,8 @@
     },
     {
       "id": "mexicola", "name": "Motel Mexicola Uluwatu", "area": "Bingin, Uluwatu", "category": "Nightlife",
-      "description": "The new Uluwatu venue on Jalan Pantai Bingin, not the Seminyak or Canggu location.",
+      "recommended_days": [1, 4, 5, 6],
+      "description": "Mexican food, cocktails and music at the Bingin venue.",
       "nights": [], "verification": "Official location · weekly nights unconfirmed",
       "source_url": "https://motelmexicola.info/uluwatu/", "source_label": "Motel Mexicola Uluwatu",
       "official_url": "https://motelmexicola.info/uluwatu/",
@@ -88,6 +94,7 @@
     },
     {
       "id": "savaya", "name": "Savaya", "area": "Pecatu, Uluwatu", "category": "Nightlife",
+      "recommended_days": [1, 7],
       "description": "Dated guest-DJ events; check tickets and age requirements directly.",
       "nights": [],
       "overrides": [
@@ -102,7 +109,94 @@
       "verification": "Official dated programme",
       "source_url": "https://www.savaya.com/", "source_label": "Savaya programme",
       "official_url": "https://www.savaya.com/",
-      "note": "Only the listed dates are shown as events. No ticket availability, price or weekly opening promise is implied."
+      "note": "Monday and Sunday are local recommendations, not fixed weekly parties. Only dated programmes name confirmed listings. No ticket availability, price or weekly opening promise is implied."
+    },
+    {
+      "id": "il-salotto", "name": "Il Salotto", "area": "Labuan Sait, Uluwatu", "category": "Nightlife",
+      "recommended_days": [1], "nights": [],
+      "description": "Italian bites, cocktails and late-night atmosphere.",
+      "verification": "Official venue · Monday is a local recommendation", "source_checked_on": "2026-12-22",
+      "source_url": "https://www.ilsalottobali.com/", "source_label": "Il Salotto",
+      "official_url": "https://www.ilsalottobali.com/",
+      "note": "The venue publishes parties Thursday to Saturday. Monday is a community recommendation to visit, not a confirmed Monday party; check opening and programme."
+    },
+    {
+      "id": "tabu", "name": "TABU", "area": "Uluwatu", "category": "Nightlife",
+      "recommended_days": [3, 5, 6], "nights": [],
+      "description": "Dinner, cocktails and late-night DJs.",
+      "verification": "Official venue · recommended nights are local picks", "source_checked_on": "2026-12-22",
+      "source_url": "https://tabubali.com/", "source_label": "TABU",
+      "official_url": "https://tabubali.com/",
+      "note": "Check the dated programme for DJs and entry. Recommended weekdays do not guarantee a particular party or lineup."
+    },
+    {
+      "id": "ulu-cliffhouse", "name": "Ulu Cliffhouse", "area": "Pecatu, Uluwatu", "category": "Nightlife",
+      "recommended_days": [4, 6], "nights": [],
+      "description": "Clifftop pool club, ocean views and sunset drinks.",
+      "verification": "Official venue · recommended nights are local picks", "source_checked_on": "2026-12-22",
+      "source_url": "https://www.ulucliffhouse.com/pool-club", "source_label": "Ulu Cliffhouse",
+      "official_url": "https://www.ulucliffhouse.com/",
+      "note": "Confirm the current programme, opening times and adult-only pool-club access. A local pick is not a guaranteed late-night event."
+    },
+    {
+      "id": "lolas", "name": "Lola’s Cantina Mexicana", "area": "Labuan Sait, Uluwatu", "category": "Nightlife",
+      "recommended_days": [5], "nights": [],
+      "description": "Tacos, margaritas and a lively bar.",
+      "verification": "Official Uluwatu location · Friday is a local pick", "source_checked_on": "2026-12-22",
+      "source_url": "https://lolasbali.com/", "source_label": "Lola’s Bali",
+      "official_url": "https://lolasbali.com/",
+      "note": "Choose the Uluwatu branch, not Canggu. Friday is a community recommendation, not a confirmed recurring DJ night."
+    },
+    {
+      "id": "mana", "name": "Mana Uluwatu", "area": "Uluwatu Surf Villas", "category": "Nightlife",
+      "recommended_days": [5], "nights": [],
+      "description": "Ocean-view drinks and dinner at Uluwatu Surf Villas.",
+      "verification": "Official restaurant · Friday is a local pick", "source_checked_on": "2026-12-22",
+      "source_url": "https://uluwatusurfvillas.com/restaurant/", "source_label": "Mana · Uluwatu Surf Villas",
+      "official_url": "https://uluwatusurfvillas.com/restaurant/",
+      "note": "A sunset and dinner option, not a confirmed nightclub or weekly DJ party. Confirm reservations and visitor access directly."
+    },
+    {
+      "id": "mad-monkey", "name": "Mad Monkey Uluwatu", "area": "Uluwatu", "category": "Hostel", "stay_style": "Social hostel",
+      "description": "Shared dorms, private rooms, a pool and a social bar.",
+      "nights": [
+        {"days": [1, 3, 4, 7], "title": "The Meet Up", "time": "19:00 · confirm with hostel"},
+        {"days": [2, 5], "title": "Meetup & pub crawl", "time": "Meetup 19:00 · confirm crawl time"},
+        {"days": [6], "title": "Boat party & evening meetup", "time": "Confirm boat schedule · meetup 19:00"}
+      ],
+      "verification": "Official property programme · reconfirm activities", "source_checked_on": "2026-12-22",
+      "source_url": "https://madmonkeyhostels.com/destination/uluwatu", "source_label": "Mad Monkey Uluwatu",
+      "official_url": "https://madmonkeyhostels.com/destination/uluwatu",
+      "note": "Ask about availability, activity sign-up, costs and non-guest access. Listed activities are the property's usual programme, not TYDES-hosted events or guaranteed inclusions."
+    },
+    {
+      "id": "lazy-lama", "name": "The Lazy Lama Uluwatu", "area": "Pecatu, Uluwatu", "category": "Hostel", "stay_style": "Social hostel · pod dorms",
+      "description": "Pod dorms, a pool and social dinners.",
+      "nights": [
+        {"days": [1], "title": "Social dinner & live music", "time": "20:00 · confirm programme"},
+        {"days": [3], "title": "Family dinner & DJ", "time": "From 20:00 · confirm programme"},
+        {"days": [6], "title": "Pool DJ session & social dinner", "time": "Pool 14:00–18:00 · dinner 20:00"}
+      ],
+      "verification": "Official property programme · reconfirm activities", "source_checked_on": "2026-12-22",
+      "source_url": "https://thelazylamastays.com/uluwatu", "source_label": "The Lazy Lama Uluwatu",
+      "official_url": "https://thelazylamastays.com/uluwatu",
+      "note": "Selected usual social sessions are shown, not every hostel activity. Check this week's programme, guest access and any charges. Meals, transport and club entry are not promised."
+    },
+    {
+      "id": "rapture-padang-padang", "name": "Rapture Padang Padang", "area": "Padang Padang, Uluwatu", "category": "Hostel", "stay_style": "Surf camp · shared dorms",
+      "description": "Surf-focused stay with shared dorms, private rooms and a pool.", "nights": [],
+      "verification": "Official surf-camp property", "source_checked_on": "2026-12-22",
+      "source_url": "https://www.rapturecamps.com/surfcamp/bali/padang-padang", "source_label": "Rapture Surfcamps",
+      "official_url": "https://www.rapturecamps.com/surfcamp/bali/padang-padang",
+      "note": "Confirm accommodation and coaching packages directly. No fixed party night or included lesson is assumed."
+    },
+    {
+      "id": "dreamsea-uluwatu", "name": "Dreamsea Bali Uluwatu", "area": "Uluwatu", "category": "Hostel", "stay_style": "Cliffside surf stay",
+      "description": "Ocean-view accommodation with a surf-camp focus.", "nights": [],
+      "verification": "Official surf-stay property", "source_checked_on": "2026-12-22",
+      "source_url": "https://www.dreamsea.com/bali-uluwatu/", "source_label": "Dreamsea Bali Uluwatu",
+      "official_url": "https://www.dreamsea.com/bali-uluwatu/",
+      "note": "A surf stay, not a verified party hostel or shared-dorm listing. Confirm room types, access and surf packages directly; no fixed party night is assumed."
     }
   ],
   "explore": [

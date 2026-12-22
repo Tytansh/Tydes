@@ -197,5 +197,17 @@ def test_guide_sources_dates_and_location_caveats():
     mexicola = next(v for v in data["venues"] if v["id"] == "mexicola")
     assert mexicola["nights"] == []
     assert "unconfirmed" in mexicola["verification"]
+    assert mexicola["recommended_days"] == [1, 4, 5, 6]
+    hostels = {v["id"]: v for v in data["venues"] if v["category"] == "Hostel"}
+    assert set(hostels) == {
+        "lay-day", "mad-monkey", "lazy-lama", "rapture-padang-padang", "dreamsea-uluwatu"
+    }
+    assert hostels["dreamsea-uluwatu"]["stay_style"] == "Cliffside surf stay"
+    assert hostels["rapture-padang-padang"]["nights"] == []
+    assert len({v["id"] for v in data["venues"]}) == len(data["venues"])
+    for venue in data["venues"]:
+        if "recommended_days" in venue:
+            assert venue["category"] == "Nightlife"
+            assert all(day in range(1, 8) for day in venue["recommended_days"])
     assert all("Uluwatu" not in row["area"] for row in data["explore"])
     assert next(v for v in data["explore"] if v["id"] == "blue-lagoon")["kind"] == "Viewpoint only"
