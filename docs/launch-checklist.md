@@ -49,7 +49,10 @@ readiness. Keep notification-tap routing parked as requested; it is not fixed.
 - [ ] **Native APNs:** Apple capability/provisioning, server-only connection,
   signed entitlement inspection, real-device arrival and account-switch tests.
 - [ ] **Event group-chat remote push:** membership/left/mute/read rules and
-  delivery verification. DM push does not imply event-chat push is complete.
+  delivery verification. Bounded committed-message fan-out, read acknowledgements
+  and current-eligibility checks are implemented and pass real PostgreSQL CI;
+  [delivery remains default-off pending a controlled phone test](event-chat-push.md).
+  DM push does not imply event-chat push is complete.
 - [ ] **Recovery:** verify production backup policy and retention, then restore
   a backup into an isolated destination and record integrity/recovery results.
   No production restore or customer-data export is authorized by this list.

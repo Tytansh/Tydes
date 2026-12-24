@@ -4,7 +4,15 @@ Status: archived and exported locally; **not uploaded to Apple** and not availab
 in TestFlight. No App Review submission, tester invitations, public beta link,
 new credential, subscription, or paid service was created.
 
-## Current candidate — build 3
+## Current candidate — build 4
+
+Build 4 includes the staged event-chat push/read-acknowledgement work, with native
+push still disabled and no group-delivery activation. Its archive, hash and
+verification boundaries are in [the event-chat release record](event-chat-push.md).
+It is preserved separately and has not been uploaded to Apple. The same missing
+Apple account sign-in remains the upload blocker.
+
+## Previous candidate — build 3
 
 Build 3 supersedes build 2 for the next upload attempt. Source:
 `f213c5b180052062df482290c71663cb9d85f287`. Both candidates remain preserved;
@@ -79,7 +87,7 @@ Apple authentication to continue.
 After the owner signs into the existing developer account:
 
 1. Verify the existing TYDES App Store Connect record and uploaded build numbers.
-   Build 3 is a local candidate, not verified unique against Apple's account.
+   Build 4 is a local candidate, not verified unique against Apple's account.
 2. Open the preserved archive in Xcode Organizer, run Apple's validation and
    upload to the existing app. Do not submit for public App Review or enable
    external testing without the owner's direction.
