@@ -92,6 +92,10 @@ def inspect_release(ipa: Path, summary: Path) -> dict:
             errors.append("An embedded binary has an unexpected signing team")
     if info.get("NSAppTransportSecurity", {}).get("NSAllowsArbitraryLoads") is True:
         errors.append("Broad insecure-networking exception must be removed from the release")
+    photo_purpose = info.get("NSPhotoLibraryUsageDescription")
+    photo_purpose_present = isinstance(photo_purpose, str) and bool(photo_purpose.strip())
+    if not photo_purpose_present:
+        errors.append("Photo/video selection requires a non-empty photo-library purpose description")
     if "ITSAppUsesNonExemptEncryption" not in info:
         warnings.append("Export-compliance declaration remains for App Store Connect; no answer was assumed")
     if not manifests:
@@ -107,6 +111,7 @@ def inspect_release(ipa: Path, summary: Path) -> dict:
         "build": build,
         "sdk": info.get("DTSDKName"),
         "privacy_manifest_count": len(manifests),
+        "photo_library_purpose_present": photo_purpose_present,
         "native_push_enabled": native_push,
         "errors": errors,
         "warnings": warnings,

@@ -64,6 +64,9 @@ readiness. Keep notification-tap routing parked as requested; it is not fixed.
   backup, persistent-disk or external media recovery requirements.
 - [ ] **Billing/review:** genuine App Store sandbox purchase/restore/lifecycle
   and cross-device checks; recheck RevenueCat sandbox access restrictions.
+  The [review preparation packet](app-review-packet.md) contains current routes,
+  separate purchase-flow/reviewer-account requirements and explicit owner-only
+  submission facts. It does not mark purchase testing or Apple review complete.
 - [ ] **Maintainability:** extract tightly scoped responsibilities from the
   large store/social modules; reduce reliance on demo/global state incrementally,
   preserving existing authorization and transactional boundaries.

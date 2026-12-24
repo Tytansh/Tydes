@@ -21,8 +21,10 @@ class ReleaseChecks(unittest.TestCase):
             "DTSDKName": "iphoneos26.2",
             "DTXcode": "2630",
             "TydesRemoteNotificationsEnabled": "NO",
+            "NSPhotoLibraryUsageDescription": "Choose photos and videos to share in chats.",
         }
         info.update(info_changes or {})
+        info = {key: value for key, value in info.items() if value is not None}
         exported = {
             "team": {"id": release.TEAM_ID},
             "certificate": {"type": "Apple Distribution"},
@@ -96,6 +98,39 @@ class ReleaseChecks(unittest.TestCase):
         for key in ("NSAllowsArbitraryLoads", "NSAllowsArbitraryLoadsForMedia",
                     "NSAllowsArbitraryLoadsInWebContent"):
             self.assertFalse(ats.get(key, False), key)
+
+    def test_exported_media_picker_requires_a_real_purpose_string(self):
+        for value in (None, "", "   ", 42):
+            report = self.inspect({"NSPhotoLibraryUsageDescription": value})
+            self.assertFalse(report["static_checks_passed"])
+            self.assertFalse(report["photo_library_purpose_present"])
+        self.assertTrue(self.inspect()["photo_library_purpose_present"])
+
+    def test_source_purpose_explains_existing_features_without_new_permissions(self):
+        info = plistlib.loads((Path(__file__).parents[1] / "ios/Runner/Info.plist").read_bytes())
+        purpose = info["NSPhotoLibraryUsageDescription"].lower()
+        for feature in ("photos", "videos", "posts", "events", "chats", "profile"):
+            self.assertIn(feature, purpose)
+        self.assertEqual({key for key in info if key.endswith("UsageDescription")},
+                         {"NSPhotoLibraryUsageDescription"})
+
+    def test_review_notes_use_current_controls_and_private_password_placeholders(self):
+        root = Path(__file__).resolve().parents[3]
+        notes = (root / "docs/app-review-notes-template.md").read_text()
+        mobile = root / "apps/mobile_flutter/lib/features"
+        for file, labels in (
+            ("settings/profile_settings_menu.dart", ("Manage premium", "Premium active", "Blocked surfers", "Legal & support", "Delete account")),
+            ("paywall/paywall_page.dart", ("Subscribe monthly", "Restore purchases", "Manage subscription")),
+            ("community/community_page.dart", ("Agree & join Uluwatu", "Report message", "Block person", "Leave")),
+        ):
+            source = (mobile / file).read_text()
+            for label in labels:
+                self.assertIn(label, source)
+                self.assertIn(label, notes)
+        self.assertEqual(notes.count("password: `<enter only in App Store Connect>`"), 2)
+        self.assertIn("Native closed-app APNs is disabled", notes)
+        for suffix in ("privacy", "terms", "support"):
+            self.assertIn("https://tydes.io/" + suffix, notes)
 
 
 if __name__ == "__main__":
