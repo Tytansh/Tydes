@@ -9,7 +9,7 @@ import '../../core/network/api_error_message.dart';
 import '../../core/network/api_models.dart';
 import '../../core/network/surf_repository.dart';
 import '../../core/widgets/feed_refresh_indicator.dart';
-import '../home/home_page.dart' show meProvider;
+import '../home/home_page.dart' show meProvider, socialProfilesProvider;
 import 'social_feed.dart';
 import 'social_profile.dart';
 import 'scoped_post_pagination.dart';
@@ -28,7 +28,7 @@ final _publicProfileBundleProvider = FutureProvider.autoDispose
         repository.fetchFriends(),
         ref.watch(profilePostPagesProvider(userId).future),
         ref.watch(travelFeedSpotsProvider.future),
-        repository.fetchSocialProfiles(),
+        ref.watch(socialProfilesProvider.future),
       ]);
       return _PublicProfileBundle(
         me: me,
@@ -52,6 +52,7 @@ class PublicProfilePage extends ConsumerWidget {
   final PublicProfilePreview? seedProfile;
 
   Future<void> _refreshProfile(WidgetRef ref) async {
+    ref.invalidate(socialProfilesProvider);
     ref.invalidate(profilePostPagesProvider(userId));
     ref.invalidate(_publicProfileBundleProvider(userId));
     await Future.wait([ref.read(_publicProfileBundleProvider(userId).future)]);

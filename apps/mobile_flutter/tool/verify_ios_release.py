@@ -13,6 +13,53 @@ BUNDLE_ID = "com.tytaneth.surftravel"
 TEAM_ID = "727ZS9SN44"
 
 
+def inspect_privacy_manifest(name: str, manifest: dict) -> dict:
+    """Inventory declarations, not inferred app behaviour or App Privacy answers."""
+    def entries(key: str) -> list:
+        value = manifest.get(key, [])
+        if not isinstance(value, list):
+            raise ValueError("Privacy manifest array has an invalid type")
+        return value
+
+    def strings(value: object) -> bool:
+        return isinstance(value, list) and all(
+            isinstance(item, str) and bool(item.strip()) for item in value
+        )
+
+    accessed = entries("NSPrivacyAccessedAPITypes")
+    collected = entries("NSPrivacyCollectedDataTypes")
+    domains = entries("NSPrivacyTrackingDomains")
+    if not strings(domains):
+        raise ValueError("Privacy manifest tracking domains must be strings")
+    tracking = manifest.get("NSPrivacyTracking")
+    if tracking is not None and not isinstance(tracking, bool):
+        raise ValueError("Privacy manifest tracking flag must be boolean")
+    for entry in accessed:
+        if not isinstance(entry, dict):
+            raise ValueError("Privacy manifest API entry must be a dictionary")
+        category = entry.get("NSPrivacyAccessedAPIType")
+        reasons = entry.get("NSPrivacyAccessedAPITypeReasons")
+        if not isinstance(category, str) or not category.strip() or not strings(reasons) or not reasons:
+            raise ValueError("Privacy manifest has an incomplete required-reason entry")
+    for entry in collected:
+        if not isinstance(entry, dict):
+            raise ValueError("Privacy manifest collected-data entry must be a dictionary")
+        kind = entry.get("NSPrivacyCollectedDataType")
+        purposes = entry.get("NSPrivacyCollectedDataTypePurposes")
+        if not isinstance(kind, str) or not kind.strip() or not strings(purposes) or not purposes:
+            raise ValueError("Privacy manifest has an incomplete collected-data entry")
+        for key in ("NSPrivacyCollectedDataTypeLinked", "NSPrivacyCollectedDataTypeTracking"):
+            if not isinstance(entry.get(key), bool):
+                raise ValueError("Privacy manifest collected-data flags must be boolean")
+    return {
+        "path": name,
+        "tracking_declared": tracking,
+        "tracking_domains": domains,
+        "accessed_apis": accessed,
+        "collected_data": collected,
+    }
+
+
 def inspect_release(ipa: Path, summary: Path) -> dict:
     errors: list[str] = []
     warnings: list[str] = []
@@ -39,13 +86,16 @@ def inspect_release(ipa: Path, summary: Path) -> dict:
             name for name in package.namelist()
             if name.startswith(app_prefix) and name.endswith("/PrivacyInfo.xcprivacy")
         ]
-        for name in manifests:
-            manifest = read_plist(name)
-            for api in manifest.get("NSPrivacyAccessedAPITypes", []):
-                if not api.get("NSPrivacyAccessedAPIType") or not api.get(
-                    "NSPrivacyAccessedAPITypeReasons"
-                ):
-                    errors.append("A privacy manifest has an incomplete required-reason entry")
+        inventory = []
+        if len(manifests) != len(set(manifests)):
+            errors.append("Duplicate privacy manifest paths in IPA")
+        for name in sorted(set(manifests)):
+            try:
+                inventory.append(inspect_privacy_manifest(
+                    name.removeprefix(app_prefix), read_plist(name)
+                ))
+            except ValueError as exc:
+                errors.append(str(exc))
 
     if summary.stat().st_size > MAX_PLIST_BYTES:
         raise ValueError("Distribution summary exceeds the inspection limit")
@@ -111,6 +161,9 @@ def inspect_release(ipa: Path, summary: Path) -> dict:
         "build": build,
         "sdk": info.get("DTSDKName"),
         "privacy_manifest_count": len(manifests),
+        "app_privacy_manifest_present": app_prefix + "PrivacyInfo.xcprivacy" in manifests,
+        "privacy_manifest_inventory": inventory,
+        "privacy_answers_verified": False,
         "photo_library_purpose_present": photo_purpose_present,
         "native_push_enabled": native_push,
         "errors": errors,

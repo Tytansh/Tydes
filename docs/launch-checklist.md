@@ -37,6 +37,13 @@ readiness. Keep notification-tap routing parked as requested; it is not fixed.
 
 ### Still open, in priority order
 
+Mac-only follow-up: [privacy/SDK inventory](privacy-sdk-inventory.md) now records
+the eight manifests in signed candidate 7, account-linked purchase handling and
+remaining provider/first-party declaration questions. Package guards validate
+manifest structure; App Privacy answers and provider retention remain unverified.
+The [performance follow-up](physical-iphone-performance.md#mac-only-code-follow-up--december-24-2026)
+separates already-fixed lazy rendering from remaining measurements.
+
 - [ ] **Alert capacity:** default single-worker evaluation limits do not sustain
   1,000 active forecast/tide alerts at their intended recheck cadence. The offline
   tool below confirms the limit without contacting providers or sending push.

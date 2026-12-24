@@ -103,6 +103,7 @@ Future<ProviderContainer> _show(
   WidgetTester tester,
   _Repository repository, {
   bool primeSharedData = true,
+  bool primeProfiles = false,
   bool verified = true,
 }) async {
   final container = ProviderContainer(
@@ -121,6 +122,9 @@ Future<ProviderContainer> _show(
     await container.read(meProvider.future);
     await container.read(travelFeedSpotsProvider.future);
   }
+  if (primeProfiles) {
+    await container.read(socialProfilesProvider.future);
+  }
   await tester.pumpWidget(
     UncontrolledProviderScope(
       container: container,
@@ -133,6 +137,23 @@ Future<ProviderContainer> _show(
 }
 
 void main() {
+  testWidgets('a profile reuses the loaded people directory until refreshed', (
+    tester,
+  ) async {
+    final repository = _Repository();
+    await _show(tester, repository, primeProfiles: true);
+    await tester.pumpAndSettle();
+    expect(repository.profileReads, 1);
+
+    final refresh = tester
+        .widget<FeedRefreshIndicator>(find.byType(FeedRefreshIndicator))
+        .onRefresh();
+    await tester.pump();
+    await refresh;
+    await tester.pumpAndSettle();
+    expect(repository.profileReads, 2);
+  });
+
   testWidgets('opening and refreshing a profile reuse account and catalog', (
     tester,
   ) async {
@@ -155,6 +176,18 @@ void main() {
     expect(repository.spotReads, 1);
     expect(repository.friendReads, 2);
     expect(repository.postReads, 2);
+    expect(repository.profileReads, 2);
+  });
+
+  testWidgets('an authentication boundary invalidates the shared directory', (
+    tester,
+  ) async {
+    final repository = _Repository();
+    final container = await _show(tester, repository, primeProfiles: true);
+    await tester.pumpAndSettle();
+    expect(repository.profileReads, 1);
+    container.read(accountSessionRevisionProvider.notifier).state++;
+    await tester.pumpAndSettle();
     expect(repository.profileReads, 2);
   });
 

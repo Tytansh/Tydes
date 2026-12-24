@@ -234,3 +234,36 @@ version 160 (`f07123f149ed15f2fa53bdcf2ca2c50edfadbb5e`, deployment
 `appgdep_6b22636a2fa881918b4eb910ec822f11`) before the follow-up phone feedback.
 No weather/provider quota, video encoding plan, delivery cutoff or upload limit
 was raised. No backend implementation or private-message access flow changed.
+
+## Mac-only code follow-up — December 24, 2026
+
+Reconciled older performance notes against current source. Public profiles already
+use `ListView.builder`, stable row keys, a pre-indexed spot catalog and paginated
+posts; treating lazy profile rendering as an untouched task would be incorrect.
+The feed/account/catalog reuse and slow-network playback changes above also
+remain in place. None proves sustained physical-device presentation FPS.
+
+Found an avoidable people-directory request in `_publicProfileBundleProvider`:
+it called `fetchSocialProfiles()` directly even when the account-scoped
+`socialProfilesProvider` had already loaded that directory for other screens.
+The bundle now watches the shared provider. Pull-to-refresh explicitly invalidates
+it so edited names/photos are not indefinitely retained. The existing account
+revision/social-refresh invalidation remains, and the verified-account gate still
+precedes private profile requests. No cross-account or persistent cache was added.
+
+The new regression test primes the shared directory, opens a public profile and
+requires one directory request total; explicit refresh requires one fresh request.
+Existing tests cover lazy rows, blocked profiles, verification loss and late
+previous-account responses. This saves a duplicate metadata request when cached;
+it is **not** a measured video first-frame or scrolling improvement.
+
+Still open: actual release-device frame/presentation traces, the owner's final
+long-ocean-clip retest, first-frame/throughput measurements, and backend/provider
+latency measurements. Do not raise the unchanged website bundle budget or provider
+limits to clear those items. This source change is not yet installed/published.
+
+Validation: Flutter analysis clean; full Flutter suite 1,401 passed. A subsequently
+added authentication-boundary regression also passed in the seven-test focused
+profile-reuse suite. The 15 Python package/review guards and signed build 7's
+expanded privacy-inventory check passed. No phone performance trace, live release
+or Apple submission was performed in this pass.

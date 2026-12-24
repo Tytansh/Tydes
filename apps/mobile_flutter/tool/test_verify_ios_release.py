@@ -82,6 +82,43 @@ class ReleaseChecks(unittest.TestCase):
         report = self.inspect(manifest={"NSPrivacyAccessedAPITypes": [{"NSPrivacyAccessedAPIType": "disk"}]})
         self.assertFalse(report["static_checks_passed"])
 
+    def test_privacy_inventory_does_not_certify_store_answers(self):
+        manifest = {
+            "NSPrivacyTracking": False,
+            "NSPrivacyAccessedAPITypes": [{
+                "NSPrivacyAccessedAPIType": "NSPrivacyAccessedAPICategoryUserDefaults",
+                "NSPrivacyAccessedAPITypeReasons": ["CA92.1"],
+            }],
+        }
+        report = self.inspect(manifest=manifest)
+        self.assertTrue(report["static_checks_passed"])
+        self.assertTrue(report["app_privacy_manifest_present"])
+        self.assertFalse(report["privacy_answers_verified"])
+        item = report["privacy_manifest_inventory"][0]
+        self.assertEqual(item["path"], "PrivacyInfo.xcprivacy")
+        self.assertFalse(item["tracking_declared"])
+        self.assertEqual(item["accessed_apis"], manifest["NSPrivacyAccessedAPITypes"])
+        self.assertFalse(self.inspect()["app_privacy_manifest_present"])
+
+    def test_malformed_privacy_declarations_fail_closed(self):
+        for manifest in (
+            {"NSPrivacyAccessedAPITypes": "not-an-array"},
+            {"NSPrivacyAccessedAPITypes": [42]},
+            {"NSPrivacyAccessedAPITypes": [{"NSPrivacyAccessedAPIType": "disk",
+                                           "NSPrivacyAccessedAPITypeReasons": "CA92.1"}]},
+            {"NSPrivacyTracking": "false"},
+            {"NSPrivacyTrackingDomains": [False]},
+            {"NSPrivacyCollectedDataTypes": [{}]},
+            {"NSPrivacyCollectedDataTypes": [{
+                "NSPrivacyCollectedDataType": "purchase",
+                "NSPrivacyCollectedDataTypePurposes": ["functionality"],
+                "NSPrivacyCollectedDataTypeLinked": "false",
+                "NSPrivacyCollectedDataTypeTracking": False,
+            }]},
+        ):
+            with self.subTest(manifest=manifest):
+                self.assertFalse(self.inspect(manifest=manifest)["static_checks_passed"])
+
     def test_broad_transport_exception_blocks_release(self):
         report = self.inspect({"NSAppTransportSecurity": {"NSAllowsArbitraryLoads": True}})
         self.assertFalse(report["static_checks_passed"])
