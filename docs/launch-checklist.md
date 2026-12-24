@@ -58,7 +58,9 @@ readiness. Keep notification-tap routing parked as requested; it is not fixed.
   a backup into an isolated destination and record integrity/recovery results.
   No production restore or customer-data export is authorized by this list.
   The [synthetic recovery drill](recovery-drill.md) exercises real app schemas
-  using only freshly created disposable databases. It does not clear production
+  using only freshly created disposable databases; full CI passed December 24
+  (32 tables, 51 constraints and 81 indexes compared, cleanup confirmed).
+  Render was signed out, so live policy/retention could not be read. This does not clear production
   backup, persistent-disk or external media recovery requirements.
 - [ ] **Billing/review:** genuine App Store sandbox purchase/restore/lifecycle
   and cross-device checks; recheck RevenueCat sandbox access restrictions.

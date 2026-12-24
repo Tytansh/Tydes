@@ -39,6 +39,27 @@ test password is not a production credential. A matching local PostgreSQL/client
 installation is required to reproduce the real drill; safety tests run without
 one.
 
+## Verified result — December 24, 2026
+
+Source `a753924` passed [the full release workflow](https://github.com/Tytansh/Tydes/actions/runs/51577391712):
+1,736 backend tests (3 skipped), 1,389 Flutter tests, dependency checks, analysis,
+web release-size checks and the isolated 1,000-account alert workload.
+
+The standalone drill compared 32 tables, 18 synthetic rows, 51 constraints and
+81 indexes, together with columns/defaults and sequence state. The restore took
+0.159 seconds and the whole tiny synthetic drill 0.906 seconds in that CI run.
+These are fixture timings, not production recovery or capacity estimates. The
+second real dump/restore test in pytest also passed and checked the database list
+before and after, confirming no drill databases remained. No providers or real
+media objects were involved. Failure-path tests verify both created database
+cleanup attempts, including when one cleanup fails, and keep sensitive errors
+out of reports.
+
+Production backup policy/retention was **not** verified: the existing Render
+dashboard was signed out when checked. No sign-in, customer-data export,
+production restore, new credentials or service configuration change was made.
+The recovery item in the launch checklist remains open for that operational work.
+
 ## Still required before production recovery is signed off
 
 - Read-only verification of the actual production database plan, backup/PITR
