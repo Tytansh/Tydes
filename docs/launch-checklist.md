@@ -2,6 +2,13 @@
 
 Use this as the working launch list before TestFlight and App Store review.
 
+Latest distribution preparation (December 24, 2026): TYDES 1.0.0 build 2 was
+archived with Xcode 26.3 / iPhoneOS 26.2 and exported with the existing Apple
+Distribution identity. The package is preserved locally, **not uploaded**;
+Xcode's missing Apple-account sign-in blocks upload. See
+[artifact details and resume steps](testflight-preparation.md). The older
+simulator baseline below is historical, not the latest native SDK/build status.
+
 ## Code-audit follow-up — working status
 
 Recovered from the original comprehensive audit and checked against the shipped
