@@ -67,6 +67,12 @@ readiness. Keep notification-tap routing parked as requested; it is not fixed.
 - [ ] **Maintainability:** extract tightly scoped responsibilities from the
   large store/social modules; reduce reliance on demo/global state incrementally,
   preserving existing authorization and transactional boundaries.
+  First bounded extraction: travel-swell scoring and recommendation construction
+  now live in `core/next_swell.py`, with injected forecasts/time and no store,
+  database or provider-client initialization. The store retains cache ownership;
+  ranking thresholds, curated destinations, TTLs and five-worker concurrency
+  remain unchanged. An empty catalogue now returns unavailable rather than
+  constructing a zero-worker executor. Broader store decomposition remains open.
 
 ### Reproduce the capacity assessment safely
 
