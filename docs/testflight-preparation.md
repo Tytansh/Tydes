@@ -26,7 +26,8 @@ neither has been uploaded. Public website code was not changed by this follow-up
   beta reporting, current SDK and eight readable SDK privacy manifests. This
   checks manifest structure, not completeness of privacy declarations.
 - Ten release-check tests and 19 focused Flutter tests passed; analysis is clean.
-  Full branch CI is tracked at
+  Full backend and Flutter branch CI passed for `f213c5b`, including the new
+  release guard, dependency checks and isolated alert workload:
   [Verify TYDES](https://github.com/Tytansh/Tydes/actions/runs/51551954577).
 - `verify_ios_release.py` does not itself verify signatures or contact Apple.
   It leaves export-compliance questions explicit and never supplies legal answers.
