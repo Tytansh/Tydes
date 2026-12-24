@@ -226,16 +226,21 @@ jobs, baselines and outbox state, so existing deduplication is not reset.
 
 ## Before TestFlight
 
-- Set `TYDES_PREMIUM_EMAILS=reviewer@tydes.io` in Render if the reviewer
-  account should bypass sandbox purchase setup.
-- Add the Open-Meteo customer API key to Render as `OPEN_METEO_API_KEY`.
-- Create a MapTiler key and set the map `--dart-define` values.
-- Create one reviewer account in Tydes and include it in App Review Notes.
+- Verify the existing reviewer account and describe any backend-granted Premium
+  accurately in review notes; it does not replace sandbox purchase/restore tests.
+- Verify existing forecast/tide provider configuration and limits; do not create
+  duplicate keys, upgrade plans or raise budgets as a release shortcut.
+- Verify current map attribution, caching and production-provider readiness. The
+  candidate uses OSM raster tiles, not MapTiler; a new MapTiler key is not a
+  prerequisite for this build. See [map preflight](testflight-preparation.md#map-preflight).
+- Confirm the existing reviewer account can sign in; provide credentials only
+  through Apple's private review-notes fields, never committed documentation.
 - Run a fresh install test on a real iPhone.
 - Test signup, login, reset password, delete account, premium purchase, Restore Purchases, posting, events, DMs, reports, blocks, map, forecasts, tides, and media uploads.
-- Closed-app surf alerts must remain disabled until Web Push/APNs credentials,
-  Apple's existing app capability/provisioning, and physical-device delivery
-  checks are complete. Follow [native setup](../apps/mobile_flutter/ios/README-push.md)
+- Native APNs remains disabled until Apple's existing app capability/provisioning,
+  server connection and physical-device delivery checks are complete. Do not
+  disable the separately verified Home Screen Web Push rollout. Follow
+  [native setup](../apps/mobile_flutter/ios/README-push.md)
   and the backend operator gates in the repository README. Simulator compilation
   and provider acceptance do not prove delivery. Test permission revocation,
   logout, account switching, stale notifications and notification-tap routing.

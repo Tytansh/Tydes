@@ -67,6 +67,35 @@ def test_client_failure_is_bounded_and_never_prints_stderr_or_password(monkeypat
     assert 'private error' not in str(error.value)
 
 
+def test_synthetic_seed_builds_valid_real_models_without_any_provider_or_database(monkeypatch):
+    from app.core import community, direct_messages, media_uploads, postgres_auth, postgres_social, postgres_planning
+    posts, alerts, trips, accounts, reservations = [], [], [], [], []
+    class FakeRepository:
+        def __init__(self,*_,**kw): pass
+        def create_account(self,email,password_hash,user_payload):
+            accounts.append(user_payload)
+            return True
+        def create_session_hash(self,*_): pass
+        def membership(self,*_,**kw): pass
+        def send(self,*_): pass
+        def set_post_like(self,*_): pass
+        def save_post(self,post): posts.append(post)
+        def save_alert(self,alert): alerts.append(alert)
+        def save_trip(self,trip): trips.append(trip)
+        def reserve(self,reservation,limits): reservations.append(reservation)
+        def ensure_thread(self,*_): return {'id':'synthetic_thread'}
+    for module,name in ((community,'PostgresCommunityRepository'),
+            (direct_messages,'PostgresDirectMessageRepository'),(media_uploads,'MediaUploadLedger'),
+            (postgres_auth,'PostgresAuthRepository'),(postgres_social,'PostgresSocialRepository'),
+            (postgres_planning,'PostgresPlanningRepository')):
+        monkeypatch.setattr(module,name,FakeRepository)
+    drill.seed_synthetic('never-connect-to-this')
+    assert len(accounts) == 2 and posts[0].post_type == 'general'
+    assert trips[0].user_id == accounts[0]['id']
+    assert alerts[0].enabled is False
+    assert reservations[0].scope_type == 'community' and reservations[0].public_url == ''
+
+
 def test_cli_rejects_missing_test_config_even_with_an_ambient_production_url():
     env = dict(os.environ,DATABASE_URL='postgresql://do-not-contact.invalid/production')
     env.pop('TYDES_TEST_POSTGRES_URL',None)

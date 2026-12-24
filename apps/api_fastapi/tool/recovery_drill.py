@@ -98,7 +98,7 @@ def seed_synthetic(conninfo: str) -> None:
         auth.create_session_hash('synthetic-session-'+user.id,user.email)
         community.membership('uluwatu',user.id,True,email=user.email)
     social.save_post(SocialPost(id='drill_post',user_id=users[0].id,author_name='Synthetic host',
-        body='Synthetic recovery fixture — never published',created_at=now))
+        post_type='general',body='Synthetic recovery fixture — never published',created_at=now))
     social.set_post_like(users[1].id,'drill_post',True)
     thread = direct.ensure_thread(users[0].id,users[1].id,True)['id']
     direct.send(thread,users[0].id,'Synthetic DM','drill_dm',None,100)
@@ -183,22 +183,28 @@ def run_drill(raw: str) -> dict:
     created = []
     started = monotonic()
     result = None
+    phase = 'creating disposable databases'
     with psycopg.connect(database_connection_info(info,'tydes_test'),autocommit=True) as control:
         try:
             for name in (source,target):
                 control.execute(sql.SQL('CREATE DATABASE {} TEMPLATE template0').format(sql.Identifier(name)))
                 created.append(name)
             source_info, target_info = (database_connection_info(info,name) for name in (source,target))
+            phase = 'seeding synthetic application schemas'
             seed_synthetic(source_info)
+            phase = 'snapshotting synthetic source'
             expected = snapshot(source_info)
             with tempfile.TemporaryDirectory(prefix='tydes-synthetic-recovery-') as temporary:
                 archive = str(Path(temporary)/'synthetic.dump')
+                phase = 'dumping synthetic source'
                 run_client(['pg_dump','--format=custom','--no-owner','--no-privileges','--file',archive],
                            client_environment(info,source))
                 restore_start = monotonic()
+                phase = 'restoring disposable target'
                 run_client(['pg_restore','--clean','--if-exists','--no-owner','--no-privileges','--exit-on-error','--dbname',target,archive],
                            client_environment(info,target))
                 restore_seconds = round(monotonic()-restore_start,3)
+                phase = 'comparing restored state'
                 if snapshot(target_info) != expected:
                     raise DrillError('Restored rows/schema/indexes/sequences differ from the synthetic source.')
                 verify_restored(target_info)
@@ -209,6 +215,12 @@ def run_drill(raw: str) -> dict:
                     'indexes_compared':len(expected['indexes']),
                     'restore_seconds':restore_seconds,'total_seconds':round(monotonic()-started,3),
                     'production_backup_verified':False,'external_media_verified':False}
+        except DrillError:
+            raise
+        except Exception as error:
+            # A controlled stage/type is useful without exception values, SQL,
+            # data rows, credentials, provider URLs or connection strings.
+            raise DrillError(f'Synthetic recovery failed while {phase} ({type(error).__name__}); details withheld.') from None
         finally:
             from app.core.database import close_database_pools
             cleanup_failed = False
