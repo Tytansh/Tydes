@@ -40,11 +40,11 @@ jobs:
       - run: python -m pip install -r requirements-dev.txt
       - run: python -m pip check
       - run: python -m pip_audit -r requirements.txt --progress-spinner off
+      - name: Synthetic PostgreSQL backup and restore drill
+        run: python tool/recovery_drill.py
       - run: python -m pytest -q
       - name: Isolated 1000-account shared-alert workload
         run: python -m pytest tests/test_alert_shared_load_postgres.py -q -s
-      - name: Synthetic PostgreSQL backup and restore drill
-        run: python tool/recovery_drill.py
   flutter:
     runs-on: ubuntu-24.04
     timeout-minutes: 15
