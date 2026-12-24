@@ -4,7 +4,27 @@ Status: archived and exported locally; **not uploaded to Apple** and not availab
 in TestFlight. No App Review submission, tester invitations, public beta link,
 new credential, subscription, or paid service was created.
 
-## Current candidate — build 6
+## Current candidate — build 7
+
+Build 7 clarifies the existing photo-library explanation for photos/videos,
+posts/events/chats and profile images; it requests no new permissions. Source
+`4e5c4c3`; [full release CI](https://github.com/Tytansh/Tydes/actions/runs/51586448454)
+passed, including 13 package/review guard tests. Review notes and the
+[submission packet](app-review-packet.md) now distinguish verified source/UI
+behaviour from pending owner/device/billing/privacy answers.
+
+- Preserved at `output/releases/tydes-1.0.0-build7-4e5c4c3/`, including IPA,
+  archive, export options and distribution summary. IPA SHA-256:
+  `f9a4e448ea7c6500bca78b93a88f5ceb75656caa7147179cdfc1d688cedf65b5`.
+- Existing bundle/team, version 1.0.0 build 7, Xcode 26.3 / iPhoneOS 26.2.
+  Metadata preflight and exported app signature verification passed. The actual
+  IPA contains the updated photo-library purpose text and eight SDK privacy
+  manifests. This does not certify App Privacy answers or first-party coverage.
+- Native push remains disabled. No Apple validation/upload, TestFlight processing,
+  new permission prompt, physical-phone install or purchase test was performed.
+  The Apple sign-in blocker remains; do not guess export-compliance answers.
+
+## Previous candidate — build 6
 
 Build 6 adds the region-diverse Swell watch card in Community → Stays & Travel.
 Source `18ca172`; [full release checks](https://github.com/Tytansh/Tydes/actions/runs/51582996906)
@@ -126,7 +146,7 @@ Apple authentication to continue.
 After the owner signs into the existing developer account:
 
 1. Verify the existing TYDES App Store Connect record and uploaded build numbers.
-   Build 6 is a local candidate, not verified unique against Apple's account.
+   Build 7 is a local candidate, not verified unique against Apple's account.
 2. Open the preserved archive in Xcode Organizer, run Apple's validation and
    upload to the existing app. Do not submit for public App Review or enable
    external testing without the owner's direction.

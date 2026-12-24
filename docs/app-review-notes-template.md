@@ -86,7 +86,7 @@ Email: support@tydes.io
 
 ## Internal guardrails — not a readiness claim
 
-Native closed-app APNs is disabled in candidate 6; Home Screen Web Push is a
+Native closed-app APNs is disabled in candidate 7; Home Screen Web Push is a
 separate website capability. Event-chat remote delivery remains default-off.
 Do not advertise those as tested native features or enable them merely for review.
 Supply accurate, build-specific limitations to Apple where relevant. Do not claim

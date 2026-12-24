@@ -63,6 +63,8 @@ requirement. These guide the checklist, not a compliance/approval finding:
 - [Complete review information](https://developer.apple.com/help/app-review/before-submitting-for-review/complete-review/).
 - [App Review Guidelines](https://developer.apple.com/app-store/review/guidelines/),
   particularly 1.2, 2.1 and 5.1.1(v).
+- [App privacy details](https://developer.apple.com/app-store/app-privacy-details/)
+  and [required-reason API declarations](https://developer.apple.com/documentation/BundleResources/describing-use-of-required-reason-api).
 
 ## Public link check — December 24, 2026
 
@@ -70,3 +72,12 @@ Privacy (`/privacy/`), Terms (`/terms/`) and Support (`/support/`) each returned
 HTTPS 200 with the expected TYDES page title and `support@tydes.io` contact text.
 No login was required. This verifies reachability/contact text, not the legal
 completeness of those policies or email delivery. No public page was edited.
+
+## Verification record
+
+Source `4e5c4c3` passed [full release CI](https://github.com/Tytansh/Tydes/actions/runs/51586448454).
+The 13 package/review guard tests include required non-empty exported photo-library
+purpose text, current UI label parity, private credential placeholders and no
+new source usage-description permissions. Signed candidate 7's exported Info.plist
+was separately read to confirm the actual wording, and its package/signature
+checks passed. These checks do not replace device, purchase or Apple review tests.
