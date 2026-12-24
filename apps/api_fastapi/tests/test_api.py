@@ -1261,10 +1261,12 @@ def test_next_swell_picks_one_best_destination_and_includes_australia(monkeypatc
     assert result["source"] == "open-meteo"
     assert {
         "spot_snapper",
-        "spot_lennox",
         "spot_bells",
         "spot_surfers_point",
     } <= checked_spot_ids
+    assert len(checked_spot_ids) == 9
+    assert {"spot_uluwatu_peak", "spot_echo_beach", "spot_medewi"} <= checked_spot_ids
+    assert len(result["picks"]) == 1
     store._next_swell_cache = None
 
 

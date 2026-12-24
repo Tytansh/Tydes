@@ -216,7 +216,7 @@ class SurfWindowForecast(BaseModel):
     note: str | None = None
 
 
-class NextSwellRecommendation(BaseModel):
+class SwellWatchPick(BaseModel):
     available: bool
     spot_id: str | None = None
     spot_name: str | None = None
@@ -237,6 +237,12 @@ class NextSwellRecommendation(BaseModel):
     note: str = (
         "Forecast-model guidance for trip planning, not a safety or navigation call."
     )
+    watch_group: Literal["bali", "australia", "elsewhere"] | None = None
+
+
+class NextSwellRecommendation(SwellWatchPick):
+    # Top-level fields remain compatible with installed older clients.
+    picks: list[SwellWatchPick] = Field(default_factory=list, max_length=9)
 
 
 class TideEvent(BaseModel):

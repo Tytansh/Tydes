@@ -65,13 +65,14 @@ def test_recommendation_payload_keeps_best_destination_and_disclaimer():
         checked.append((candidate.id,max_cache_age))
         return [forecast(spot_id=candidate.id,quality='epic' if candidate.id=='best' else 'good')]
     result = recommend_next_swell([first,best],load,now=NOW)
-    assert result.model_dump(mode='json') == NextSwellRecommendation(
+    assert result.model_dump(mode='json',exclude={'picks'}) == NextSwellRecommendation(
         available=True,spot_id='best',spot_name='Fixture break',destination='Uluwatu, Indonesia',
         country='Indonesia',region='Bali',area='Uluwatu',best_day=date(2026,12,26),
         wave_height_m=2.4,swell_height_m=2.1,period_s=14,wind_kts=8,quality='epic',
         source='synthetic',confidence='live',updated_at=NOW,
-        summary='Fixture break has the strongest travel signal in the next five days: 2.1m swell at 14s with 8.0kt wind.',
-    ).model_dump(mode='json')
+        watch_group='bali',summary='Long-period swell with lighter wind.',
+    ).model_dump(mode='json',exclude={'picks'})
+    assert len(result.picks) == 2
     assert sorted(checked) == [('best',CACHE_MAX_AGE),('first',CACHE_MAX_AGE)]
 
 
@@ -175,3 +176,28 @@ def test_store_adapter_caches_unavailable_when_no_curated_spot_exists():
     result = store.get_next_swell()
     assert not result.available
     assert store._next_swell_cache[1] is result
+
+
+def test_watched_pool_has_three_per_group_without_more_than_nine_loads():
+    from app.core.models import build_seed
+    catalogue = {candidate.id:candidate for candidate in build_seed()['spots']}
+    candidates = [catalogue[identifier] for identifier in CURATED_SPOT_IDS]
+    calls = []
+    def load(candidate,*,max_cache_age):
+        calls.append(candidate.id)
+        return [forecast(spot_id=candidate.id)]
+    result = recommend_next_swell(candidates,load,now=NOW)
+    assert len(calls) == len(set(calls)) == 9
+    assert {group:sum(p.watch_group==group for p in result.picks)
+        for group in ('bali','australia','elsewhere')} == {'bali':3,'australia':3,'elsewhere':3}
+    assert result.spot_id == result.picks[0].spot_id  # old client still works
+
+
+def test_one_best_day_per_spot_and_ties_do_not_depend_on_thread_completion():
+    def load(candidate,*,max_cache_age):
+        return [forecast(spot_id=candidate.id,day=date(2026,12,27)),
+                forecast(spot_id=candidate.id,day=date(2026,12,26)),
+                forecast(spot_id=candidate.id,confidence='estimated',quality='epic')]
+    result = recommend_next_swell([spot('b'),spot('a')],load,now=NOW)
+    assert [p.spot_id for p in result.picks] == ['a','b']
+    assert all(p.best_day == date(2026,12,26) for p in result.picks)

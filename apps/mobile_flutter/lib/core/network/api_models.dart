@@ -414,6 +414,8 @@ class ForecastModel {
 
 class NextSwellModel {
   NextSwellModel({
+    this.picks = const [],
+    this.watchGroup,
     required this.available,
     required this.spotId,
     required this.spotName,
@@ -452,6 +454,58 @@ class NextSwellModel {
   final String updatedAt;
   final String? summary;
   final String note;
+  final List<NextSwellModel> picks;
+  final String? watchGroup;
+
+  String get group =>
+      watchGroup ??
+      (country == 'Indonesia' && region == 'Bali'
+          ? 'bali'
+          : country == 'Australia'
+          ? 'australia'
+          : 'elsewhere');
+
+  /// Filters the one cached scan; changing regions never fetches again.
+  List<NextSwellModel> watchPicks(String scope) {
+    final seen = <String>{};
+    final availablePicks = (picks.isNotEmpty ? picks : [if (available) this])
+        .where(
+          (pick) =>
+              pick.available &&
+              pick.confidence == 'live' &&
+              pick.spotId != null &&
+              seen.add(pick.spotId!),
+        )
+        .toList();
+    if (scope != 'worldwide') {
+      return availablePicks
+          .where((pick) => pick.group == scope)
+          .take(3)
+          .toList();
+    }
+    final selected = <NextSwellModel>[];
+    final groups = <String>{};
+    final regions = <String>{};
+    for (final pick in availablePicks) {
+      if (groups.add(pick.group)) {
+        selected.add(pick);
+        regions.add('${pick.country}/${pick.region}');
+      }
+      if (selected.length == 3) return selected;
+    }
+    for (final pick in availablePicks) {
+      if (!selected.contains(pick) &&
+          regions.add('${pick.country}/${pick.region}')) {
+        selected.add(pick);
+      }
+      if (selected.length == 3) return selected;
+    }
+    for (final pick in availablePicks) {
+      if (!selected.contains(pick)) selected.add(pick);
+      if (selected.length == 3) break;
+    }
+    return selected;
+  }
 
   factory NextSwellModel.unavailable({String? summary}) => NextSwellModel(
     available: false,
@@ -475,7 +529,21 @@ class NextSwellModel {
     note: 'Forecast-model guidance for trip planning, not a safety call.',
   );
 
-  factory NextSwellModel.fromJson(Map<String, dynamic> json) => NextSwellModel(
+  factory NextSwellModel.fromJson(
+    Map<String, dynamic> json, {
+    bool includePicks = true,
+  }) => NextSwellModel(
+    watchGroup: json['watch_group'] as String?,
+    picks: includePicks && json['picks'] is List
+        ? [
+            for (final raw in (json['picks'] as List).take(9))
+              if (raw is Map)
+                NextSwellModel.fromJson(
+                  Map<String, dynamic>.from(raw),
+                  includePicks: false,
+                ),
+          ]
+        : const [],
     available: json['available'] as bool? ?? false,
     spotId: json['spot_id'] as String?,
     spotName: json['spot_name'] as String?,

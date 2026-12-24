@@ -11,18 +11,17 @@ from datetime import datetime, timedelta
 import logging
 from typing import Protocol
 
-from app.core.models import ForecastEntry, NextSwellRecommendation, Spot
+from app.core.models import ForecastEntry, NextSwellRecommendation, Spot, SwellWatchPick
 
 logger = logging.getLogger(__name__)
 
 CACHE_MAX_AGE = timedelta(hours=6)
 RETRY_MAX_AGE = timedelta(minutes=30)
 CURATED_SPOT_IDS = (
-    # Southeast Asia and Taiwan.
-    "spot_uluwatu_peak", "spot_desert_point", "spot_siargao",
-    "spot_jinzun_harbor", "spot_main_point",
-    # Australia's strongest, most travel-relevant surf regions.
-    "spot_snapper", "spot_lennox", "spot_bells", "spot_surfers_point",
+    # Three watched breaks in each group, without exceeding the old nine loads.
+    "spot_uluwatu_peak", "spot_echo_beach", "spot_medewi",
+    "spot_snapper", "spot_bells", "spot_surfers_point",
+    "spot_siargao", "spot_jinzun_harbor", "spot_main_point",
 )
 
 
@@ -84,18 +83,34 @@ def recommend_next_swell(
             available=False, updated_at=now,
             summary="No travel-worthy swell stands out in the next five days.",
         )
-    _, spot, forecast = max(ranked, key=lambda item: item[0])
+    # One best day per break. Stable ties avoid reordering on thread completion.
+    ranked.sort(key=lambda item: (-item[0], item[2].day, item[1].id))
+    picks, seen = [], set()
+    for _, spot, forecast in ranked:
+        if spot.id not in seen:
+            picks.append(_watch_pick(spot, forecast, now))
+            seen.add(spot.id)
+        if len(picks) == 9:
+            break
+    best = picks[0]
+    return NextSwellRecommendation(**best.model_dump(), picks=picks)
+
+
+def _watch_pick(spot: Spot, forecast: ForecastEntry, now: datetime) -> SwellWatchPick:
     wave_height = forecast.wave_height_m or forecast.swell_wave_height_m or 0.0
     swell_height = forecast.swell_wave_height_m or wave_height
     period = forecast.period_s or 0
     wind = forecast.wind_kts or 0.0
-    return NextSwellRecommendation(
+    group = ("bali" if spot.country.casefold() == "indonesia" and spot.region.casefold() == "bali"
+             else "australia" if spot.country.casefold() == "australia" else "elsewhere")
+    return SwellWatchPick(
         available=True, spot_id=spot.id, spot_name=spot.name,
         destination=f"{spot.area}, {spot.country}", country=spot.country,
         region=spot.region, area=spot.area, best_day=forecast.day,
         wave_height_m=round(wave_height, 1), swell_height_m=round(swell_height, 1),
         period_s=period, wind_kts=round(wind, 1), quality=forecast.quality,
         source=forecast.source, confidence=forecast.confidence, updated_at=now,
-        summary=(f"{spot.name} has the strongest travel signal in the next five days: "
-                 f"{swell_height:.1f}m swell at {period}s with {wind:.1f}kt wind."),
+        watch_group=group,
+        summary=("Long-period swell" if period >= 14 else "Solid swell signal")
+                + (" with lighter wind." if wind <= 12 else "; check the local wind forecast."),
     )

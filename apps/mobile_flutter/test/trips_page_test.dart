@@ -134,16 +134,13 @@ void main() {
           );
         }
         await tester.scrollUntilVisible(
-          find.text('NEXT SWELL'),
+          find.text('Swell watch'),
           220,
           scrollable: find.byType(Scrollable).first,
         );
-        expect(find.text('NEXT SWELL'), findsOneWidget);
+        expect(find.text('Swell watch'), findsOneWidget);
         expect(find.text('Gold Coast, Australia'), findsOneWidget);
-        expect(
-          find.textContaining('Best break • Snapper Rocks'),
-          findsOneWidget,
-        );
+        expect(find.text('Snapper Rocks'), findsOneWidget);
         expect(find.text('Surf bases worth a look'), findsNothing);
         expect(find.text('Choose your coast'), findsNothing);
         await tester.scrollUntilVisible(

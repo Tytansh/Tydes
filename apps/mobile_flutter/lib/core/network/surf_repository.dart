@@ -892,7 +892,7 @@ class SurfRepository {
     } catch (error) {
       if (isEmailVerificationRequired(error)) rethrow;
       return NextSwellModel.unavailable(
-        summary: 'The next-swell scan is unavailable right now.',
+        summary: 'Swell watch is unavailable right now.',
       );
     }
   }

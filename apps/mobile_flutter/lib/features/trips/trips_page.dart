@@ -176,7 +176,7 @@ class _TravelLoadedBody extends ConsumerWidget {
           const SizedBox(height: 16),
           const _TravelServicesComingSoonCard(),
           const SizedBox(height: 16),
-          _NextSwellCard(recommendation: nextSwell),
+          SwellWatchCard(recommendation: nextSwell),
           const SizedBox(height: 22),
           Row(
             children: [
@@ -402,26 +402,19 @@ class _SectionHeading extends StatelessWidget {
   }
 }
 
-class _NextSwellCard extends StatelessWidget {
-  const _NextSwellCard({required this.recommendation});
-
+class SwellWatchCard extends StatefulWidget {
+  const SwellWatchCard({super.key, required this.recommendation});
   final AsyncValue<NextSwellModel> recommendation;
+  @override
+  State<SwellWatchCard> createState() => _SwellWatchCardState();
+}
 
+class _SwellWatchCardState extends State<SwellWatchCard> {
+  String _scope = 'worldwide';
   @override
   Widget build(BuildContext context) {
-    return recommendation.when(
-      data: (result) => result.available
-          ? _buildRecommendation(context, result)
-          : _buildUnavailable(context, result.summary),
-      loading: () => _buildLoading(context),
-      error: (_, _) => _buildUnavailable(
-        context,
-        'The live swell scan is unavailable right now.',
-      ),
-    );
-  }
-
-  Widget _buildRecommendation(BuildContext context, NextSwellModel result) {
+    final result = widget.recommendation.valueOrNull;
+    final picks = result?.watchPicks(_scope) ?? const <NextSwellModel>[];
     return Container(
       padding: const EdgeInsets.all(18),
       decoration: BoxDecoration(
@@ -446,175 +439,209 @@ class _NextSwellCard extends StatelessWidget {
             children: [
               const Icon(Icons.radar_rounded, color: Colors.white, size: 24),
               const SizedBox(width: 9),
-              const Text(
-                'NEXT SWELL',
-                style: TextStyle(
-                  color: Colors.white,
-                  fontSize: 12,
-                  letterSpacing: 1.1,
-                  fontWeight: FontWeight.w900,
-                ),
-              ),
-              const Spacer(),
-              Container(
-                padding: const EdgeInsets.symmetric(horizontal: 9, vertical: 5),
-                decoration: BoxDecoration(
-                  color: const Color(0x2BFFFFFF),
-                  borderRadius: BorderRadius.circular(999),
-                  border: Border.all(color: const Color(0x45FFFFFF)),
-                ),
+              Expanded(
                 child: Text(
-                  result.quality.toUpperCase(),
-                  style: const TextStyle(
+                  'Swell watch',
+                  style: Theme.of(context).textTheme.titleLarge?.copyWith(
                     color: Colors.white,
-                    fontSize: 10,
-                    letterSpacing: .7,
-                    fontWeight: FontWeight.w900,
-                  ),
-                ),
-              ),
-            ],
-          ),
-          const SizedBox(height: 18),
-          Text(
-            result.destination ?? 'Destination unavailable',
-            style: Theme.of(context).textTheme.headlineSmall?.copyWith(
-              color: Colors.white,
-              fontWeight: FontWeight.w900,
-              height: 1.05,
-            ),
-          ),
-          const SizedBox(height: 5),
-          Text(
-            'Best break • ${result.spotName ?? 'Unavailable'}',
-            style: const TextStyle(
-              color: Color(0xE6FFFFFF),
-              fontSize: 13,
-              fontWeight: FontWeight.w700,
-            ),
-          ),
-          const SizedBox(height: 15),
-          Wrap(
-            spacing: 8,
-            runSpacing: 8,
-            children: [
-              _NextSwellMetric(
-                icon: Icons.calendar_today_outlined,
-                label: _formatForecastDay(result.bestDay),
-              ),
-              _NextSwellMetric(
-                icon: Icons.waves_rounded,
-                label: '${_formatMetric(result.swellHeightM)}m swell',
-              ),
-              _NextSwellMetric(
-                icon: Icons.timeline_rounded,
-                label: '${result.periodS ?? '--'}s period',
-              ),
-              _NextSwellMetric(
-                icon: Icons.air_rounded,
-                label: '${_formatMetric(result.windKts)}kt wind',
-              ),
-            ],
-          ),
-          const SizedBox(height: 14),
-          Text(
-            result.summary ?? '',
-            style: const TextStyle(
-              color: Color(0xE6FFFFFF),
-              fontSize: 13,
-              height: 1.35,
-            ),
-          ),
-          const SizedBox(height: 14),
-          Container(height: 1, color: const Color(0x35FFFFFF)),
-          const SizedBox(height: 11),
-          Text(
-            '${_sourceLabel(result.source)} • updated ${_formatUpdatedAt(result.updatedAt)}\n${result.note}',
-            style: const TextStyle(
-              color: Color(0xCFFFFFFF),
-              fontSize: 10.5,
-              height: 1.35,
-            ),
-          ),
-        ],
-      ),
-    );
-  }
-
-  Widget _buildLoading(BuildContext context) {
-    return Container(
-      height: 190,
-      padding: const EdgeInsets.all(18),
-      decoration: BoxDecoration(
-        color: const Color(0xFF0A514F),
-        borderRadius: BorderRadius.circular(26),
-      ),
-      child: const Center(
-        child: Column(
-          mainAxisSize: MainAxisSize.min,
-          children: [
-            CircularProgressIndicator(color: Colors.white),
-            SizedBox(height: 14),
-            Text(
-              'Scanning the next five days…',
-              style: TextStyle(
-                color: Colors.white,
-                fontWeight: FontWeight.w800,
-              ),
-            ),
-          ],
-        ),
-      ),
-    );
-  }
-
-  Widget _buildUnavailable(BuildContext context, String? summary) {
-    return Container(
-      padding: const EdgeInsets.all(18),
-      decoration: BoxDecoration(
-        color: _travelSurface(context, const Color(0xFFE9F5F2)),
-        borderRadius: BorderRadius.circular(26),
-        border: Border.all(
-          color: _travelBorder(context, const Color(0xFFCCE7E1)),
-        ),
-      ),
-      child: Row(
-        crossAxisAlignment: CrossAxisAlignment.start,
-        children: [
-          Icon(Icons.radar_rounded, color: _travelAccent(context), size: 28),
-          const SizedBox(width: 12),
-          Expanded(
-            child: Column(
-              crossAxisAlignment: CrossAxisAlignment.start,
-              children: [
-                Text(
-                  'No standout trip yet',
-                  style: Theme.of(context).textTheme.titleMedium?.copyWith(
-                    fontWeight: FontWeight.w900,
-                  ),
-                ),
-                const SizedBox(height: 5),
-                Text(
-                  summary ??
-                      'No travel-worthy swell stands out in the next five days.',
-                  style: Theme.of(context).textTheme.bodyMedium,
-                ),
-                const SizedBox(height: 8),
-                Text(
-                  'Watching Taiwan, Indonesia, Siargao, Sri Lanka, and Australia.',
-                  style: TextStyle(
-                    color: _travelAccent(context),
-                    fontSize: 11,
                     fontWeight: FontWeight.w800,
                   ),
                 ),
+              ),
+            ],
+          ),
+          const SizedBox(height: 8),
+          const Text(
+            'A few forecast-backed options for the next five days.',
+            style: TextStyle(color: Color(0xE6FFFFFF), fontSize: 16),
+          ),
+          const SizedBox(height: 14),
+          Theme(
+            data: Theme.of(
+              context,
+            ).copyWith(canvasColor: const Color(0xFF073E59)),
+            child: DropdownButtonFormField<String>(
+              key: const Key('swell-watch-region'),
+              initialValue: _scope,
+              isExpanded: true,
+              dropdownColor: const Color(0xFF073E59),
+              style: const TextStyle(color: Colors.white, fontSize: 16),
+              iconEnabledColor: Colors.white,
+              decoration: const InputDecoration(
+                labelText: 'Watch region',
+                labelStyle: TextStyle(color: Colors.white),
+                enabledBorder: OutlineInputBorder(
+                  borderSide: BorderSide(color: Color(0x65FFFFFF)),
+                ),
+                focusedBorder: OutlineInputBorder(
+                  borderSide: BorderSide(color: Colors.white),
+                ),
+                contentPadding: EdgeInsets.symmetric(
+                  horizontal: 12,
+                  vertical: 10,
+                ),
+              ),
+              items: const [
+                DropdownMenuItem(
+                  value: 'worldwide',
+                  child: Text('Across regions'),
+                ),
+                DropdownMenuItem(value: 'bali', child: Text('Bali')),
+                DropdownMenuItem(value: 'australia', child: Text('Australia')),
+                DropdownMenuItem(value: 'elsewhere', child: Text('Elsewhere')),
               ],
+              onChanged: (value) {
+                if (value != null) setState(() => _scope = value);
+              },
+            ),
+          ),
+          const SizedBox(height: 18),
+          if (widget.recommendation.isLoading)
+            const SizedBox(
+              height: 150,
+              child: Center(
+                child: CircularProgressIndicator(color: Colors.white),
+              ),
+            )
+          else if (picks.isEmpty)
+            Padding(
+              padding: const EdgeInsets.symmetric(vertical: 14),
+              child: Text(
+                widget.recommendation.hasError ||
+                        (result?.available == false &&
+                            result?.confidence == 'estimated')
+                    ? 'Swell watch is unavailable right now. Try again later.'
+                    : _scope == 'worldwide'
+                    ? 'No strong signals among the watched breaks right now.'
+                    : 'No strong picks in this region right now. Try Across regions.',
+                style: const TextStyle(color: Colors.white, fontSize: 16),
+              ),
+            )
+          else
+            LayoutBuilder(
+              builder: (context, constraints) {
+                final cards = [
+                  for (final pick in picks) _buildPick(context, pick),
+                ];
+                if (constraints.maxWidth >= 760) {
+                  return Row(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      for (var i = 0; i < cards.length; i++) ...[
+                        if (i > 0) const SizedBox(width: 12),
+                        Expanded(child: cards[i]),
+                      ],
+                    ],
+                  );
+                }
+                return Column(
+                  children: [
+                    for (var i = 0; i < cards.length; i++) ...[
+                      if (i > 0) const SizedBox(height: 12),
+                      cards[i],
+                    ],
+                  ],
+                );
+              },
+            ),
+          const SizedBox(height: 14),
+          Text(
+            'Up to three picks from nine watched breaks—not an exhaustive ranking.'
+            '${result == null ? '' : ' ${_sourceLabel(result.source)} · updated ${_formatUpdatedAt(result.updatedAt)}.'}',
+            style: const TextStyle(
+              color: Color(0xE6FFFFFF),
+              fontSize: 14,
+              height: 1.4,
+            ),
+          ),
+          const SizedBox(height: 6),
+          Text(
+            result?.note ??
+                'Forecast guidance for planning, not a safety call.',
+            style: const TextStyle(
+              color: Color(0xE6FFFFFF),
+              fontSize: 14,
+              height: 1.4,
             ),
           ),
         ],
       ),
     );
   }
+
+  Widget _buildPick(BuildContext context, NextSwellModel result) => Container(
+    key: ValueKey('swell-pick-${result.spotId}'),
+    width: double.infinity,
+    padding: const EdgeInsets.all(14),
+    decoration: BoxDecoration(
+      color: const Color(0x20FFFFFF),
+      borderRadius: BorderRadius.circular(18),
+      border: Border.all(color: const Color(0x45FFFFFF)),
+    ),
+    child: Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        Text(
+          result.spotName ?? 'Watched break',
+          style: const TextStyle(
+            color: Colors.white,
+            fontSize: 20,
+            fontWeight: FontWeight.w800,
+          ),
+        ),
+        const SizedBox(height: 4),
+        Text(
+          result.destination ?? '',
+          style: const TextStyle(color: Color(0xE6FFFFFF), fontSize: 14),
+        ),
+        const SizedBox(height: 12),
+        Wrap(
+          spacing: 6,
+          runSpacing: 6,
+          children: [
+            _NextSwellMetric(
+              icon: Icons.calendar_today_outlined,
+              label: _formatForecastDay(result.bestDay),
+            ),
+            _NextSwellMetric(
+              icon: Icons.waves_rounded,
+              label: '${_formatMetric(result.swellHeightM)}m swell',
+            ),
+            _NextSwellMetric(
+              icon: Icons.timeline_rounded,
+              label: '${result.periodS ?? '--'}s period',
+            ),
+            _NextSwellMetric(
+              icon: Icons.air_rounded,
+              label: '${_formatMetric(result.windKts)}kt wind',
+            ),
+          ],
+        ),
+        const SizedBox(height: 12),
+        Text(
+          result.summary ?? 'Forecast signal worth checking.',
+          style: const TextStyle(
+            color: Colors.white,
+            fontSize: 16,
+            height: 1.35,
+          ),
+        ),
+        const SizedBox(height: 8),
+        TextButton(
+          onPressed: result.spotId == null
+              ? null
+              : () => context.push(
+                  '/spot/${Uri.encodeComponent(result.spotId!)}',
+                ),
+          style: TextButton.styleFrom(
+            foregroundColor: Colors.white,
+            padding: EdgeInsets.zero,
+          ),
+          child: const Text('View forecast'),
+        ),
+      ],
+    ),
+  );
 }
 
 class _NextSwellMetric extends StatelessWidget {
@@ -641,7 +668,7 @@ class _NextSwellMetric extends StatelessWidget {
             label,
             style: const TextStyle(
               color: Colors.white,
-              fontSize: 11,
+              fontSize: 14,
               fontWeight: FontWeight.w800,
             ),
           ),
@@ -674,7 +701,8 @@ String _formatForecastDay(String? value) {
     'Nov',
     'Dec',
   ];
-  return '${months[day.month - 1]} ${day.day}';
+  const weekdays = ['Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat', 'Sun'];
+  return '${weekdays[day.weekday - 1]} ${day.day} ${months[day.month - 1]}';
 }
 
 String _formatUpdatedAt(String value) {
