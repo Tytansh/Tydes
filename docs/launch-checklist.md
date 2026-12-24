@@ -2,11 +2,11 @@
 
 Use this as the working launch list before TestFlight and App Store review.
 
-Latest distribution preparation (December 24, 2026): TYDES 1.0.0 build 5 was
+Latest distribution preparation (December 24, 2026): TYDES 1.0.0 build 6 was
 archived with Xcode 26.3 / iPhoneOS 26.2 and exported with the existing Apple
 Distribution identity. The package is preserved locally, **not uploaded**;
-Xcode's missing Apple-account sign-in blocks upload. Build 5 includes protected
-Community chat photos/videos and the earlier transport hardening; local nested
+Xcode's missing Apple-account sign-in blocks upload. Build 6 includes Swell watch,
+protected Community chat photos/videos and the earlier transport hardening; local nested
 signature verification and metadata preflight passed. Device network/media
 retesting remains; the phone was unavailable during the latest installation check.
 See

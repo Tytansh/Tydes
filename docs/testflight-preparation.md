@@ -4,7 +4,23 @@ Status: archived and exported locally; **not uploaded to Apple** and not availab
 in TestFlight. No App Review submission, tester invitations, public beta link,
 new credential, subscription, or paid service was created.
 
-## Current candidate — build 5
+## Current candidate — build 6
+
+Build 6 adds the region-diverse Swell watch card in Community → Stays & Travel.
+Source `18ca172`; [full release checks](https://github.com/Tytansh/Tydes/actions/runs/51582996906)
+passed (1,765 backend tests, 3 skipped; 1,400 Flutter tests, analysis, web size
+checks, synthetic recovery and alert workloads). See [feature details](swell-watch.md).
+
+- Preserved at `output/releases/tydes-1.0.0-build6-18ca172/`, including IPA,
+  archive, distribution summary and export options. IPA SHA-256:
+  `3a83a80e0c1c0f8ecb3a716f62c885660228722d664d2e6171dea1c76f14313d`.
+- Version 1.0.0 build 6, same bundle/team; Xcode 26.3 / iPhoneOS 26.2. Metadata
+  preflight and exported app `codesign --verify --deep --strict` passed. Export
+  compliance remains unanswered; no Apple online validation/upload occurred.
+- Native push remains disabled. No physical-phone install or signed-in phone
+  verification is claimed. The owner was at work without the phone connected.
+
+## Previous candidate — build 5
 
 Build 5 adds protected photo/video attachments to Community → Uluwatu → Chat,
 including captions, attachment-only messages and scoped retries. Source:
@@ -110,7 +126,7 @@ Apple authentication to continue.
 After the owner signs into the existing developer account:
 
 1. Verify the existing TYDES App Store Connect record and uploaded build numbers.
-   Build 5 is a local candidate, not verified unique against Apple's account.
+   Build 6 is a local candidate, not verified unique against Apple's account.
 2. Open the preserved archive in Xcode Organizer, run Apple's validation and
    upload to the existing app. Do not submit for public App Review or enable
    external testing without the owner's direction.
