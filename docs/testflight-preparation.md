@@ -4,7 +4,44 @@ Status: archived and exported locally; **not uploaded to Apple** and not availab
 in TestFlight. No App Review submission, tester invitations, public beta link,
 new credential, subscription, or paid service was created.
 
-## Candidate build
+## Current candidate — build 3
+
+Build 3 supersedes build 2 for the next upload attempt. Source:
+`f213c5b180052062df482290c71663cb9d85f287`. Both candidates remain preserved;
+neither has been uploaded. Public website code was not changed by this follow-up.
+
+- Removed the app-wide `NSAllowsArbitraryLoads` exception. Configured production
+  endpoints use HTTPS. Physical-device media/network regression is still needed;
+  no successful TestFlight/device retest is claimed.
+- Xcode 26.3 / iPhoneOS 26.2, version 1.0.0 build 3, same bundle and signing team.
+- Preserved under `output/releases/tydes-1.0.0-build3-f213c5b/`, including IPA,
+  archive, export options and distribution summary. `signature-check/` contains a
+  local extracted copy used for verification, not an additional uploaded build.
+- IPA SHA-256:
+  `fc717cc71bcfe599e74f61c96ef95dbaa4c5c8ea3f4bb6c59eac2ba631045acf`.
+- Apple's local `codesign --verify --deep --strict` passed on the exported app.
+  This verifies local signatures, not App Store online validation or acceptance.
+- The read-only metadata preflight passed against the actual exported IPA:
+  Apple Distribution/team/version consistency, debugger attachment disabled,
+  beta reporting, current SDK and eight readable SDK privacy manifests. This
+  checks manifest structure, not completeness of privacy declarations.
+- Ten release-check tests and 19 focused Flutter tests passed; analysis is clean.
+  Full branch CI is tracked at
+  [Verify TYDES](https://github.com/Tytansh/Tydes/actions/runs/51551954577).
+- `verify_ios_release.py` does not itself verify signatures or contact Apple.
+  It leaves export-compliance questions explicit and never supplies legal answers.
+  Its tests now run in the existing Flutter CI job without new dependencies.
+- Native push is still intentionally disabled. Apple sign-in still blocks upload.
+
+Reproduce the read-only package inspection from the repository root:
+
+```bash
+python3 apps/mobile_flutter/tool/verify_ios_release.py \
+  output/releases/tydes-1.0.0-build3-f213c5b/TYDES.ipa \
+  --summary output/releases/tydes-1.0.0-build3-f213c5b/DistributionSummary.plist
+```
+
+## Historical candidate — build 2
 
 - Source: `0ac95cbcc99ac0027758605399941e437b94e647`.
 - TYDES version `1.0.0`, build `2`; bundle `com.tytaneth.surftravel`.
@@ -41,7 +78,7 @@ Apple authentication to continue.
 After the owner signs into the existing developer account:
 
 1. Verify the existing TYDES App Store Connect record and uploaded build numbers.
-   Build 2 is a local candidate, not verified unique against Apple's account.
+   Build 3 is a local candidate, not verified unique against Apple's account.
 2. Open the preserved archive in Xcode Organizer, run Apple's validation and
    upload to the existing app. Do not submit for public App Review or enable
    external testing without the owner's direction.
