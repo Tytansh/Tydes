@@ -275,6 +275,10 @@ the tydes.io domain. The release's initial JavaScript is 4,596,953 raw /
 1,312,612 gzip bytes, below unchanged ceilings. The packaged script matches the
 local release SHA-256 `b50fcf2696494c9875b83d78d3df362a366e07b92e3ab4a81b39cae0943b3d56`.
 This publishes directory reuse, not the unresolved long-video/frame-rate claims.
-Release CI for the exact source: run `51619316850`; status must be checked before
-claiming CI success or promoting the source to main. The earlier dispatched run
+Release CI for the exact source: run `51619316850` passed both jobs, including
+Flutter/package/push/startup checks, the unchanged web budget, API/PostgreSQL,
+synthetic recovery and isolated shared-alert load checks. The earlier dispatched run
 `51619169420` used the preceding commit and is not evidence for this change.
+CI also reported a non-failing Node 20 action-runtime deprecation warning;
+updating the pinned checkout/setup actions remains maintenance work, not a
+reason to weaken the verification workflow.
