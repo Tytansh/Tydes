@@ -260,10 +260,21 @@ it is **not** a measured video first-frame or scrolling improvement.
 Still open: actual release-device frame/presentation traces, the owner's final
 long-ocean-clip retest, first-frame/throughput measurements, and backend/provider
 latency measurements. Do not raise the unchanged website bundle budget or provider
-limits to clear those items. This source change is not yet installed/published.
+limits to clear those items. Native installation remains for the next app build.
 
 Validation: Flutter analysis clean; full Flutter suite 1,401 passed. A subsequently
 added authentication-boundary regression also passed in the seven-test focused
 profile-reuse suite. The 15 Python package/review guards and signed build 7's
 expanded privacy-inventory check passed. No phone performance trace, live release
-or Apple submission was performed in this pass.
+or Apple submission was performed in the initial validation pass.
+
+Website follow-up: source `175cd87` was built cleanly and published as Sites
+version 170, Site commit `2303945d4aaee75481f5c7f70677741f8b5d3d55`, deployment
+`appgdep_6b2d40c708448191870bef0e28f069ba` (succeeded), preserving public access and
+the tydes.io domain. The release's initial JavaScript is 4,596,953 raw /
+1,312,612 gzip bytes, below unchanged ceilings. The packaged script matches the
+local release SHA-256 `b50fcf2696494c9875b83d78d3df362a366e07b92e3ab4a81b39cae0943b3d56`.
+This publishes directory reuse, not the unresolved long-video/frame-rate claims.
+Release CI for the exact source: run `51619316850`; status must be checked before
+claiming CI success or promoting the source to main. The earlier dispatched run
+`51619169420` used the preceding commit and is not evidence for this change.
