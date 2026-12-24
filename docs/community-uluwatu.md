@@ -126,3 +126,19 @@ The existing navigation tests now include Community at accessibility text sizes.
 
 Community (including the retained Travel code) is deferred on web; initial JS
 budgets remain unchanged. Never publish test fixtures or manual-preview builds.
+
+### Photo/video release — December 24, 2026
+
+- Code `b7efbde` passed full branch CI and the main-branch checks. Production API
+  readiness returned `ready`; its live OpenAPI now includes the `community`
+  media context and the community message `attachment_id` field.
+- Website version 168 published successfully to the existing public Site:
+  `appgprj_6ad5dd5482d48191b7e963eb381e1818~appgver_7a223847684c8191b3217e971e5fa5b2`.
+  Site source: `224be35f3125fcb8898d60522edd91dca6808916`; deployment:
+  `appgdep_6b2d0031f5708191a24c2536375d5e4a`.
+- Fresh web output passed the unchanged release budgets: 4,595,252 bytes initial
+  JS; 1,311,718 bytes gzipped. Old generated build/cache artifacts were preserved
+  under temporary directories, not included in the published package.
+- Updated simulator build installed. Signed iPhone candidate 5 is preserved as
+  recorded in [TestFlight preparation](testflight-preparation.md). The physical
+  iPhone was unavailable; no live media upload or signed-in visual test is claimed.
