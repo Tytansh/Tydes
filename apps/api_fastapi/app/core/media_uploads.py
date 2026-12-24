@@ -887,6 +887,29 @@ class MediaUploadLedger:
                 queued.append(updated)
         return queued
 
+    def queue_chat_message_deletion(self, scope_type: str, scope_id: str,
+                                    message_ids: list[str], *, connection=None) -> None:
+        """Queue only committed attachments of removed messages in this room."""
+        if not message_ids:
+            return
+        def sql_queue(conn):
+            conn.execute("""UPDATE media_upload_reservations
+                SET status='deletion_pending',updated_at=NOW()
+                WHERE purpose='chat' AND scope_type=%s AND scope_id=%s
+                AND message_id=ANY(%s) AND status NOT IN ('deleted','expired','abandoned')""",
+                (scope_type, scope_id, message_ids))
+        if connection is not None:
+            sql_queue(connection)
+        elif self.database_url is not None:
+            with self._connect() as conn:
+                sql_queue(conn)
+        else:
+            with self._lock:
+                for identifier, row in list(self._memory.items()):
+                    if (row.purpose == 'chat' and row.scope_type == scope_type and row.scope_id == scope_id
+                            and row.message_id in message_ids and row.status not in {'deleted','expired','abandoned'}):
+                        self._memory[identifier] = replace(row, status='deletion_pending')
+
     def queue_chat_scope_deletion(self, scope_type: str, scope_id: str, *, connection=None) -> None:
         """Deleting a conversation also deletes every participant's attachments."""
         def sql_queue(conn):

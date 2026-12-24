@@ -76,6 +76,9 @@ def authorize_context(user: User, scope_type: str, scope_id: str, *, sender_user
         # Only the current access() call may reuse this completed membership,
         # consent, verification and block check. Never retain it across requests.
         return service
+    elif scope_type == "community":
+        from app.core.community import get_community_service
+        get_community_service().authorize_media(scope_id, user, sender_user_id)
     elif scope_type == "event":
         from app.core.store import store
         with store.request_user_context(user):
@@ -386,6 +389,9 @@ def access(user: User, identifier: str, scope_type: str, scope_id: str) -> dict:
 
 
 def _message_exists(user: User, row: UploadReservation, authorized_direct=None) -> bool:
+    if row.scope_type == "community":
+        from app.core.community import get_community_service
+        return get_community_service().attachment_message_exists(row.scope_id, row.message_id, row.id, row.user_id)
     if row.scope_type == "direct":
         if authorized_direct is not None:
             # Scope, actor and durable message membership are still checked on

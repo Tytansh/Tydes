@@ -68,6 +68,49 @@ def test_sql_membership_idempotency_paging_and_two_way_blocks(pg_room):
         r.send("uluwatu", users["a"], "No longer a member", "late")
 
 
+def test_sql_media_claim_retry_rollback_and_deletion(pg_room, monkeypatch):
+    from dataclasses import replace
+    from app.core.media_uploads import MediaUploadLedger, UploadLimits
+    from test_media_uploads import _reservation
+    import app.core.media_uploads as uploads
+    monkeypatch.setattr(MediaUploadLedger, '_connect', lambda self: pg_room.connect())
+    ledger = MediaUploadLedger('test-only')
+    monkeypatch.setattr(uploads, 'upload_ledger', ledger)
+    r, user = pg_room.repo, pg_room.users['a']
+    r.membership('uluwatu', user.id, True, email=user.email)
+    def reserve(index):
+        row = replace(_reservation(index, media_type='photo'), user_id=user.id,
+            purpose='chat', scope_type='community', scope_id='uluwatu',
+            storage_provider='chat_r2', status='complete', public_url='', thumbnail_public_url='')
+        ledger.reserve(row, UploadLimits.from_env())
+        return row.id
+    identifier = reserve(1)
+    with ThreadPoolExecutor(max_workers=4) as pool:
+        rows = list(pool.map(lambda _: r.send('uluwatu',user,'','same',identifier), range(8)))
+    assert len({row['id'] for row in rows}) == 1
+    assert rows[0]['attachment'] == {'id': identifier, 'media_type': 'photo'}
+    assert ledger.get(identifier,user.id).message_id == rows[0]['id']
+    with pytest.raises(HTTPException):
+        r.send('uluwatu',user,'Changed','same',identifier)
+    with pytest.raises(HTTPException):
+        r.send('uluwatu',user,'','reuse',identifier)
+    assert len(r.page('uluwatu',user.id,None,10,set(),None)[0]) == 1
+    r.hide('uluwatu',user.id,rows[0]['id'])
+    assert ledger.get(identifier,user.id).status == 'deletion_pending'
+    # Force failure after claim, before message persistence: both must roll back.
+    second = reserve(2)
+    with pg_room.connect() as c:
+        c.execute("ALTER TABLE community_messages ADD CONSTRAINT reject_test CHECK(text <> 'fail')")
+    with pytest.raises(Exception):
+        r.send('uluwatu',user,'fail','rollback',second)
+    assert ledger.get(second,user.id).status == 'complete'
+    assert ledger.get(second,user.id).message_id is None
+    r.membership('uluwatu',user.id,False,email=user.email)
+    with pytest.raises(HTTPException):
+        r.send('uluwatu',user,'','left',second)
+    assert ledger.get(second,user.id).status == 'complete'
+
+
 def test_sql_deletion_moderation_expiry_and_account_cascade(pg_room):
     r, user = pg_room.repo, pg_room.users["a"]
     r.membership("uluwatu", user.id, True, email=user.email)

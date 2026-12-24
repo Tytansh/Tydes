@@ -1,4 +1,4 @@
-"""Small, opt-in local community rooms. No private-media or push grants."""
+"""Opt-in community rooms with member-only media. No room-wide push grants."""
 from __future__ import annotations
 
 from contextlib import contextmanager
@@ -39,6 +39,25 @@ def guide() -> dict:
 
 def message_id(room_id: str, user_id: str, client_id: str) -> str:
     return "community_" + hashlib.sha256(f"{room_id}\0{user_id}\0{client_id}".encode()).hexdigest()[:32]
+
+
+def _claim_attachment(room_id, user, attachment_id, identifier, client_id, connection=None):
+    if attachment_id is None:
+        return None
+    from app.core.media_uploads import upload_ledger
+    try:
+        row = upload_ledger.claim_chat_media(user.id, "community", room_id,
+            [attachment_id], identifier, client_id, connection=connection)[0]
+    except ValueError as error:
+        raise HTTPException(409, str(error)) from error
+    return {"id": row.id, "media_type": row.media_type}
+
+
+def _cleanup_attachments(room_id, rows, connection=None):
+    identifiers = [row["id"] for row in rows if row.get("attachment")]
+    if identifiers:
+        from app.core.media_uploads import upload_ledger
+        upload_ledger.queue_chat_message_deletion("community", room_id, identifiers, connection=connection)
 
 
 class JsonCommunityRepository:
@@ -108,7 +127,7 @@ class JsonCommunityRepository:
                     break
             return rows[:limit], len(rows) > limit
 
-    def send(self, room_id, user, text, client_id):
+    def send(self, room_id, user, text, client_id, attachment_id=None):
         with self.state(write=True) as data:
             room = self._room(data, room_id, user.id)
             if user.id not in room["members"]:
@@ -116,16 +135,23 @@ class JsonCommunityRepository:
             identifier = message_id(room_id, user.id, client_id)
             previous = next((m for m in room["messages"] if m["id"] == identifier), None)
             if previous is not None:
-                if previous["text"] != text or previous.get("hidden"):
+                if (previous["text"] != text or previous.get("hidden")
+                        or (previous.get("attachment") or {}).get("id") != attachment_id):
                     raise HTTPException(409, "This message ID was already used.")
                 return previous
+            attachment = _claim_attachment(room_id, user, attachment_id, identifier, client_id)
             room["sequence"] += 1
             row = {"id": identifier, "sequence": room["sequence"], "user_id": user.id,
-                   "text": text, "created_at": datetime.now(timezone.utc).isoformat()}
+                   "text": text, "attachment": attachment,
+                   "created_at": datetime.now(timezone.utc).isoformat()}
             room["messages"].append(row)
             cutoff = (datetime.now(timezone.utc) - timedelta(days=30)).isoformat()
-            room["messages"] = [m for m in room["messages"] if m["created_at"] >= cutoff][-1000:]
-            return row
+            retained = [m for m in room["messages"] if m["created_at"] >= cutoff][-1000:]
+            keep = {m["id"] for m in retained}
+            removed = [m for m in room["messages"] if m["id"] not in keep]
+            room["messages"] = retained
+        _cleanup_attachments(room_id, removed)
+        return row
 
     def get_message(self, room_id, identifier):
         with self.state() as data:
@@ -137,6 +163,7 @@ class JsonCommunityRepository:
             if row is None or (not admin and row["user_id"] != user_id):
                 raise HTTPException(404, "Message not found.")
             row.update(text="", hidden=True)
+        _cleanup_attachments(room_id, [row])
 
     def delete_user(self, user_id):
         with self.state(write=True) as data:
@@ -168,6 +195,7 @@ class PostgresCommunityRepository:
             c.execute("CREATE INDEX IF NOT EXISTS community_room_sequence_idx ON community_messages(room_id,sequence DESC)")
             c.execute("CREATE INDEX IF NOT EXISTS community_joined_room_idx ON community_memberships(room_id) WHERE joined")
             c.execute("CREATE INDEX IF NOT EXISTS community_message_user_idx ON community_messages(user_id)")
+            c.execute("ALTER TABLE community_messages ADD COLUMN IF NOT EXISTS attachment JSONB")
 
     def connect(self):
         return database_connection(self.database_url, autocommit=False)
@@ -190,7 +218,7 @@ class PostgresCommunityRepository:
     def page(self, room_id, user_id, before, limit, blocked, author_lookup):
         with self.connect() as c:
             self._require_member(c,room_id,user_id)
-            rows = c.execute("""SELECT m.id,m.sequence,m.user_id,m.text,m.created_at,
+            rows = c.execute("""SELECT m.id,m.sequence,m.user_id,m.text,m.attachment,m.created_at,
                 a.user_payload->>'display_name' AS author_name,
                 a.user_payload->>'handle' AS author_handle,
                 a.user_payload->>'avatar_url' AS author_avatar_url
@@ -204,32 +232,44 @@ class PostgresCommunityRepository:
                 ORDER BY m.sequence DESC LIMIT %s""", (room_id,before,before,user_id,user_id,limit+1)).fetchall()
             return [dict(row) for row in rows[:limit]], len(rows)>limit
 
-    def send(self, room_id, user, text, client_id):
+    def send(self, room_id, user, text, client_id, attachment_id=None):
         identifier = message_id(room_id,user.id,client_id)
         with self.connect() as c:
             self._require_member(c,room_id,user.id)
-            c.execute("""INSERT INTO community_messages(id,room_id,user_id,account_email,text)
-                VALUES (%s,%s,%s,%s,%s) ON CONFLICT(id) DO NOTHING""", (identifier,room_id,user.id,user.email.strip().lower(),text))
-            row = c.execute("SELECT id,sequence,user_id,text,created_at,hidden FROM community_messages WHERE id=%s", (identifier,)).fetchone()
-            if row["text"] != text or row["hidden"]:
+            row = c.execute("SELECT id,sequence,user_id,text,attachment,created_at,hidden FROM community_messages WHERE id=%s", (identifier,)).fetchone()
+            if row is not None:
+                if (row["text"] != text or row["hidden"]
+                        or (row["attachment"] or {}).get("id") != attachment_id):
+                    raise HTTPException(409,"This message ID was already used.")
+                return dict(row)
+            attachment = _claim_attachment(room_id, user, attachment_id, identifier, client_id, c)
+            from psycopg.types.json import Jsonb
+            row = c.execute("""INSERT INTO community_messages(id,room_id,user_id,account_email,text,attachment)
+                VALUES (%s,%s,%s,%s,%s,%s)
+                RETURNING id,sequence,user_id,text,attachment,created_at,hidden""",
+                (identifier,room_id,user.id,user.email.strip().lower(),text,Jsonb(attachment) if attachment else None)).fetchone()
+            if row is None:
                 raise HTTPException(409,"This message ID was already used.")
             if row["sequence"] % 20 == 0:
-                c.execute("""DELETE FROM community_messages WHERE room_id=%s AND
+                removed = c.execute("""DELETE FROM community_messages WHERE room_id=%s AND
                     (created_at<NOW()-INTERVAL '30 days' OR sequence <
-                     (SELECT sequence FROM community_messages WHERE room_id=%s ORDER BY sequence DESC OFFSET 999 LIMIT 1))""",(room_id,room_id))
+                     (SELECT sequence FROM community_messages WHERE room_id=%s ORDER BY sequence DESC OFFSET 999 LIMIT 1))
+                     RETURNING id,attachment""",(room_id,room_id)).fetchall()
+                _cleanup_attachments(room_id, removed, c)
             return dict(row)
 
     def get_message(self, room_id, identifier):
         with self.connect() as c:
-            row = c.execute("SELECT id,user_id,text,hidden FROM community_messages WHERE room_id=%s AND id=%s AND NOT hidden",(room_id,identifier)).fetchone()
+            row = c.execute("SELECT id,user_id,text,attachment,created_at,hidden FROM community_messages WHERE room_id=%s AND id=%s AND NOT hidden",(room_id,identifier)).fetchone()
             return dict(row) if row else None
 
     def hide(self, room_id, user_id, identifier, admin=False):
         with self.connect() as c:
             row = c.execute("""UPDATE community_messages SET text='',hidden=TRUE
-                WHERE room_id=%s AND id=%s AND (user_id=%s OR %s) RETURNING id""", (room_id,identifier,user_id,admin)).fetchone()
+                WHERE room_id=%s AND id=%s AND (user_id=%s OR %s) RETURNING id,attachment""", (room_id,identifier,user_id,admin)).fetchone()
             if not row:
                 raise HTTPException(404,"Message not found.")
+            _cleanup_attachments(room_id, [row], c)
 
     def delete_user(self, user_id):
         with self.connect() as c:
@@ -245,6 +285,31 @@ class CommunityService:
         room = room_metadata(room_id)
         kwargs = {"email": user.email.strip().lower()} if isinstance(self.repository,PostgresCommunityRepository) else {}
         return {"user_id":user.id, "room":room, **self.repository.membership(room_id,user.id,joined,**kwargs)}
+
+    def authorize_media(self, room_id, user, sender_user_id=None):
+        if not self.member(room_id, user)["joined"]:
+            raise HTTPException(403, "Join this community first.")
+        if sender_user_id is not None:
+            sender = self.store.get_auth_user_by_id(sender_user_id)
+            if sender is None or sender.banned or self._blocked(user.id, sender_user_id):
+                raise HTTPException(404, "Attachment not found.")
+
+    def _blocked(self, user_id, sender_id):
+        if isinstance(self.repository, PostgresCommunityRepository):
+            with self.repository.connect() as c:
+                return c.execute("""SELECT 1 FROM social_blocks WHERE
+                    (user_id=%s AND blocked_user_id=%s) OR
+                    (user_id=%s AND blocked_user_id=%s) LIMIT 1""",
+                    (user_id,sender_id,sender_id,user_id)).fetchone() is not None
+        blocked = JsonDirectMessageRepository(Path(self.store.state_file).with_name("direct_messages.json")).blocked_users_either_direction(user_id)
+        return (sender_id in blocked or sender_id in self.store._blocked_user_ids_for(user_id)
+                or user_id in self.store._blocked_user_ids_for(sender_id))
+
+    def attachment_message_exists(self, room_id, identifier, attachment_id, sender_id):
+        row = self.repository.get_message(room_id, identifier)
+        return bool(row and row["user_id"] == sender_id
+                    and (row.get("attachment") or {}).get("id") == attachment_id
+                    and datetime.fromisoformat(str(row["created_at"])) >= datetime.now(timezone.utc)-timedelta(days=30))
 
     def page(self, room_id, user, before, limit):
         room_metadata(room_id)

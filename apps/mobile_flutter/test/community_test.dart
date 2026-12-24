@@ -7,6 +7,9 @@ import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:mobile_flutter/core/network/api_models.dart';
+import 'package:mobile_flutter/features/social/chat_media_api.dart';
+import 'package:mobile_flutter/features/social/chat_media_widgets.dart';
+import 'package:mobile_flutter/features/social/direct_message_api.dart';
 import 'package:mobile_flutter/app/router.dart';
 import 'package:mobile_flutter/core/network/surf_repository.dart';
 import 'package:mobile_flutter/core/theme/app_theme.dart';
@@ -50,6 +53,8 @@ class _Room {
         'sequence': 1,
         'user_id': 'self',
         'text': data['text'],
+        if (data['attachment_id'] != null)
+          'attachment': {'id': data['attachment_id'], 'media_type': 'photo'},
         'author_name': 'Me',
         'created_at': '2026-12-17T01:00:00Z',
       });
@@ -72,6 +77,23 @@ class _Room {
   });
 }
 
+class _CommunityMediaApi extends ChatMediaApi {
+  _CommunityMediaApi() : super(DirectMessageApi(Dio(), MemorySessions()));
+  @override
+  Future<Map<String, dynamic>> resolveAccess(
+    String owner,
+    String type,
+    String conversationId,
+    String attachmentId, {
+    bool forceRefresh = false,
+  }) async {
+    expect(owner, 'self');
+    expect(type, 'community');
+    expect(conversationId, 'uluwatu');
+    throw StateError('Offline fixture: no provider contacted');
+  }
+}
+
 Future<ProviderContainer> _showCommunity(
   WidgetTester tester,
   _Room room, {
@@ -85,6 +107,7 @@ Future<ProviderContainer> _showCommunity(
   final container = ProviderContainer(
     overrides: [
       communityApiProvider.overrideWithValue(room.api),
+      chatMediaApiProvider.overrideWithValue(_CommunityMediaApi()),
       travelSpotsProvider.overrideWith((_) async {
         room.travelReads++;
         return [];
@@ -309,11 +332,11 @@ void main() {
         'Anyone surfing tomorrow?',
       );
       room.failSend = true;
-      await tester.tap(find.byTooltip('Send message'));
+      await tester.tap(find.byKey(const ValueKey('dm-send-message')));
       await tester.pumpAndSettle();
       expect(find.text('Anyone surfing tomorrow?'), findsOneWidget);
       room.failSend = false;
-      await tester.tap(find.byTooltip('Send message'));
+      await tester.tap(find.byKey(const ValueKey('dm-send-message')));
       await tester.pumpAndSettle();
       expect(
         room.sends[0]['client_message_id'],
@@ -325,6 +348,48 @@ void main() {
       expect(room.joined, isFalse);
       expect(find.byType(TextField), findsNothing);
       await tester.pumpWidget(const SizedBox.shrink());
+    },
+  );
+
+  testWidgets(
+    'Community attachment-only send, retry and viewer keep room scope',
+    (tester) async {
+      final room = _Room()..joined = true;
+      await _showCommunity(tester, room);
+      await tester.tap(find.text('Chat'));
+      await tester.pumpAndSettle();
+      var composer = tester.widget<ChatMessageComposer>(
+        find.byType(ChatMessageComposer),
+      );
+      expect(composer.ownerId, 'self');
+      expect(composer.conversationType, 'community');
+      expect(composer.conversationId, 'uluwatu');
+      expect(composer.maxLength, 600);
+      expect(find.byIcon(Icons.add_circle_outline), findsOneWidget);
+      room.failSend = true;
+      await expectLater(composer.onSend('', 'private-photo'), throwsStateError);
+      room.failSend = false;
+      await composer.onSend('', 'private-photo');
+      await tester.pumpAndSettle();
+      expect(room.sends[0], room.sends[1]);
+      expect(room.sends.last['attachment_id'], 'private-photo');
+      final bubble = tester.widget<ChatMediaBubble>(
+        find.byType(ChatMediaBubble),
+      );
+      expect(bubble.attachment.id, 'private-photo');
+      expect(bubble.conversationType, 'community');
+      expect(bubble.conversationId, 'uluwatu');
+      composer = tester.widget<ChatMessageComposer>(
+        find.byType(ChatMessageComposer),
+      );
+      final oldId = room.sends.last['client_message_id'];
+      await composer.onSend('A video caption', 'private-video');
+      expect(room.sends.last['client_message_id'], isNot(oldId));
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('Leave'));
+      await tester.pumpAndSettle();
+      expect(find.byType(ChatMessageComposer), findsNothing);
+      expect(find.byType(ChatMediaBubble), findsNothing);
     },
   );
 

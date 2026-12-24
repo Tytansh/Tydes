@@ -98,7 +98,9 @@ def list_dashboard_reports(
             if message is not None:
                 reported_user = store.get_auth_user_by_id(message["user_id"])
                 item["reported_user_id"] = message["user_id"]
-                item["target_preview"] = message["text"]
+                item["target_preview"] = message["text"] or (
+                    "Photo attachment" if (message.get("attachment") or {}).get("media_type") == "photo"
+                    else "Video attachment" if message.get("attachment") else "")
         item["reported_handle"] = reported_user.handle if reported_user else ""
         item["reported_display_name"] = (
             reported_user.display_name if reported_user else ""

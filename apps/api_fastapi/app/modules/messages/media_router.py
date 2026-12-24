@@ -13,7 +13,7 @@ router = APIRouter(prefix="/media", tags=["private-message-media"])
 
 class MediaContext(BaseModel):
     model_config = ConfigDict(extra="forbid")
-    conversation_type: Literal["direct", "event"]
+    conversation_type: Literal["direct", "event", "community"]
     conversation_id: str = Field(min_length=1, max_length=120)
 
 

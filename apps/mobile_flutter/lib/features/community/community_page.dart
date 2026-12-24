@@ -8,9 +8,11 @@ import 'package:url_launcher/url_launcher.dart';
 
 import '../../app/router.dart';
 import '../../core/network/api_error_message.dart';
+import '../../core/network/chat_media_models.dart';
 import '../../core/network/surf_repository.dart';
 import '../../core/widgets/retained_tab_stack.dart';
 import '../social/social_profile.dart';
+import '../social/chat_media_widgets.dart';
 import '../trips/trips_page.dart';
 import 'community_api.dart';
 import 'community_calendar.dart';
@@ -481,7 +483,7 @@ class _CommunityChatState extends ConsumerState<_CommunityChat>
   int? _before;
   bool _loading = true, _busy = false, _reading = false;
   Object? _error;
-  String? _clientId, _retryText;
+  String? _clientId, _retryText, _retryAttachment;
   Timer? _timer;
   int _membershipEpoch = 0;
   late final CommunityApi _api = ref.read(communityApiProvider);
@@ -525,6 +527,10 @@ class _CommunityChatState extends ConsumerState<_CommunityChat>
         _status = status;
         _error = null;
         _loading = false;
+        if (status['joined'] != true) {
+          _messages = [];
+          _membershipEpoch++;
+        }
       });
       if (status['joined'] == true) await _read(initial: true);
     } catch (error) {
@@ -624,6 +630,7 @@ class _CommunityChatState extends ConsumerState<_CommunityChat>
         _draft.clear();
         _clientId = null;
         _retryText = null;
+        _retryAttachment = null;
       }
     } catch (error) {
       if (_current) setState(() => _error = error);
@@ -632,24 +639,27 @@ class _CommunityChatState extends ConsumerState<_CommunityChat>
     }
   }
 
-  Future<void> _send() async {
-    final text = _draft.text.trim();
-    if (text.isEmpty || _busy || !_current) return;
-    if (text != _retryText) {
+  Future<void> _send(String text, String? attachmentId) async {
+    if (_busy || !_current || _status?['joined'] != true) {
+      throw StateError('Reopen the community chat before sending.');
+    }
+    if (text != _retryText || attachmentId != _retryAttachment) {
       _clientId =
           '${DateTime.now().microsecondsSinceEpoch}_${Random.secure().nextInt(1 << 32)}';
       _retryText = text;
+      _retryAttachment = attachmentId;
     }
     setState(() => _busy = true);
     try {
-      await _api.send(text, _clientId!);
-      if (!_current) return;
-      _draft.clear();
+      await _api.send(text, _clientId!, attachmentId: attachmentId);
+      if (!_current) throw StateError('Your account changed. Reopen the chat.');
       _clientId = null;
       _retryText = null;
+      _retryAttachment = null;
       await _read(initial: true);
     } catch (error) {
       if (_current) setState(() => _error = error);
+      rethrow;
     } finally {
       if (_current) setState(() => _busy = false);
     }
@@ -762,7 +772,7 @@ class _CommunityChatState extends ConsumerState<_CommunityChat>
                       style: Theme.of(context).textTheme.titleMedium,
                     ),
                     Text(
-                      '${_status!['member_count']} members · text chat',
+                      '${_status!['member_count']} members · community chat',
                       style: Theme.of(context).textTheme.bodySmall,
                     ),
                   ],
@@ -804,7 +814,7 @@ class _CommunityChatState extends ConsumerState<_CommunityChat>
                   children: [
                     const _SectionTitle('Make plans with people nearby.'),
                     const Text(
-                      'Join to read and send messages. Your name and messages will be visible to other members. This is a community room, not a private DM.',
+                      'Join to read and send messages, photos and videos. Your name and everything you share will be visible to other members. This is a community room, not a private DM.',
                     ),
                     const SizedBox(height: 14),
                     const Text(
@@ -812,7 +822,7 @@ class _CommunityChatState extends ConsumerState<_CommunityChat>
                     ),
                     const SizedBox(height: 14),
                     const Text(
-                      'Messages are visible for up to 30 days, with a bounded room history. No photos, videos or automatic room-wide push notifications in this first version.',
+                      'Messages are visible for up to 30 days, with a bounded room history. Share one photo or short video per message. No automatic room-wide push notifications.',
                     ),
                     const SizedBox(height: 20),
                     FilledButton.icon(
@@ -908,7 +918,21 @@ class _CommunityChatState extends ConsumerState<_CommunityChat>
                                   ),
                                 ],
                               ),
-                              Text(row['text'] as String),
+                              if (row['attachment'] is Map) ...[
+                                ChatMediaBubble(
+                                  attachment: ChatMediaAttachment.fromJson(
+                                    Map<String, dynamic>.from(
+                                      row['attachment'] as Map,
+                                    ),
+                                  ),
+                                  ownerId: userId as String,
+                                  conversationType: 'community',
+                                  conversationId: 'uluwatu',
+                                ),
+                                const SizedBox(height: 8),
+                              ],
+                              if ((row['text'] as String).isNotEmpty)
+                                Text(row['text'] as String),
                               const SizedBox(height: 8),
                               Text(
                                 label,
@@ -925,37 +949,15 @@ class _CommunityChatState extends ConsumerState<_CommunityChat>
             top: false,
             child: Padding(
               padding: const EdgeInsets.fromLTRB(16, 4, 12, 10),
-              child: Row(
-                crossAxisAlignment: CrossAxisAlignment.end,
-                children: [
-                  Expanded(
-                    child: TextField(
-                      controller: _draft,
-                      maxLength: 600,
-                      minLines: 1,
-                      maxLines: 4,
-                      enabled: !_busy,
-                      decoration: const InputDecoration(
-                        hintText: 'Message Uluwatu…',
-                        border: OutlineInputBorder(),
-                        counterText: '',
-                      ),
-                      textCapitalization: TextCapitalization.sentences,
-                    ),
-                  ),
-                  const SizedBox(width: 8),
-                  IconButton.filled(
-                    tooltip: 'Send message',
-                    onPressed: _busy ? null : _send,
-                    icon: _busy
-                        ? const SizedBox(
-                            width: 20,
-                            height: 20,
-                            child: CircularProgressIndicator(strokeWidth: 2),
-                          )
-                        : const Icon(Icons.arrow_upward),
-                  ),
-                ],
+              child: ChatMessageComposer(
+                key: ValueKey('$userId:$_membershipEpoch'),
+                ownerId: userId as String,
+                conversationType: 'community',
+                conversationId: 'uluwatu',
+                controller: _draft,
+                maxLength: 600,
+                hintText: 'Message Uluwatu…',
+                onSend: _send,
               ),
             ),
           ),

@@ -2,7 +2,7 @@ from typing import Literal
 import secrets
 
 from fastapi import APIRouter, Depends, HTTPException, Query
-from pydantic import BaseModel, ConfigDict, Field, field_validator
+from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
 
 from app.core.auth import require_authenticated_user
 from app.core.community import CommunityService, get_community_service, guide, room_metadata
@@ -21,17 +21,22 @@ class JoinRequest(BaseModel):
 
 class MessageRequest(BaseModel):
     model_config = ConfigDict(extra="forbid")
-    text: str = Field(min_length=1,max_length=600)
+    text: str = Field(default="",max_length=600)
+    attachment_id: str | None = Field(default=None,min_length=1,max_length=120)
     client_message_id: str = Field(min_length=1,max_length=80,pattern=r"^[A-Za-z0-9_-]+$")
 
     @field_validator("text")
     @classmethod
     def clean(cls,value):
         value=value.strip()
-        if not value:
-            raise ValueError("Write a message first.")
         ensure_allowed_content(value)
         return value
+
+    @model_validator(mode="after")
+    def has_content(self):
+        if not self.text and self.attachment_id is None:
+            raise ValueError("Write a message or add a photo or video.")
+        return self
 
 
 class ReportRequest(BaseModel):
@@ -86,7 +91,7 @@ def send(room_id: str,payload: MessageRequest,user: User=Depends(require_authent
     room_metadata(room_id)
     rate(user,"send",20)
     rate(user,"send-day",300,86400)
-    row=service.repository.send(room_id,user,payload.text,payload.client_message_id)
+    row=service.repository.send(room_id,user,payload.text,payload.client_message_id,payload.attachment_id)
     return {"user_id":user.id,"message":row}
 
 

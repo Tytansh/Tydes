@@ -58,11 +58,15 @@ class CommunityApi {
     '/rooms/uluwatu/messages?limit=30${before == null ? '' : '&before=$before'}',
     null,
   );
-  Future<CommunityJson> send(String text, String clientId) => request(
-    'POST',
-    '/rooms/uluwatu/messages',
-    {'text': text, 'client_message_id': clientId},
-  );
+  Future<CommunityJson> send(
+    String text,
+    String clientId, {
+    String? attachmentId,
+  }) => request('POST', '/rooms/uluwatu/messages', {
+    'text': text,
+    'client_message_id': clientId,
+    'attachment_id': ?attachmentId,
+  });
   Future<CommunityJson> delete(String id) => request(
     'DELETE',
     '/rooms/uluwatu/messages/${Uri.encodeComponent(id)}',

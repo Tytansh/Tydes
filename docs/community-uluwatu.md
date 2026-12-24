@@ -69,12 +69,26 @@ access or safety guarantees are provided. Sources and caveats live on each card.
 
 - One real opt-in `uluwatu` room. Verified accounts must explicitly accept rules
   before reading or posting; leaving removes access without deleting history.
-- Text only, 600-character limit. No new paid provider, media uploads or automatic
-  room-wide push fan-out. Polling is every 20 seconds only in the visible,
+- Text (600 characters) and one photo or short video per message, with optional
+  captions. The existing private chat-media picker, validation and storage are
+  reused on web and native. No public feed-media grants or new paid provider,
+  and no automatic room-wide push fan-out. Polling is every 20 seconds only in the visible,
   foreground Chat section; requests use the existing authenticated API client.
 - Captured session tokens and revision checks prevent an old draft or late
   response from crossing an account change. The account-keyed UI resets private
   chat state at the authentication boundary.
+- Media uses the `community / uluwatu` scope. Reserve, completion and read access
+  require current membership. Reads also recheck two-way blocks, the sender's
+  account, and the original visible, unexpired message. Messages store only an
+  opaque attachment ID/type; short-lived signed URLs are returned separately,
+  never persisted in history. Leaving prevents new access grants; an already
+  issued read URL expires within the existing 5–10 minute lease window.
+- PostgreSQL commits the attachment claim and message in one transaction under
+  the membership lock. Retry IDs bind caption and attachment together, preventing
+  reuse in another message or room. Deletion/moderation and history pruning queue
+  attached objects for the existing cleanup worker. Account deletion continues
+  to use the existing owner-media cleanup. Provider verification gates, upload
+  quotas and the 1 GB delivery cutoff are unchanged.
 - PostgreSQL is used whenever DATABASE_URL is configured. Failure is closed,
   never silently switched to local storage. Local development uses an atomic,
   process-file-locked JSON repository.
