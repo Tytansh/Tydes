@@ -201,3 +201,10 @@ def test_one_best_day_per_spot_and_ties_do_not_depend_on_thread_completion():
     result = recommend_next_swell([spot('b'),spot('a')],load,now=NOW)
     assert [p.spot_id for p in result.picks] == ['a','b']
     assert all(p.best_day == date(2026,12,26) for p in result.picks)
+
+
+def test_openapi_documents_bounded_watch_picks_for_release_verification():
+    from app.main import app
+    schemas = app.openapi()['components']['schemas']
+    assert schemas['NextSwellRecommendation']['properties']['picks']['maxItems'] == 9
+    assert set(schemas['SwellWatchPick']['properties']['watch_group']['anyOf'][0]['enum']) == {'bali','australia','elsewhere'}

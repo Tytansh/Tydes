@@ -1,7 +1,7 @@
 from fastapi import APIRouter, Depends, HTTPException, Request, Response
 
 from app.core.auth import require_authenticated_user
-from app.core.models import BasicSpotForecast, DetailedSpotForecast, User
+from app.core.models import BasicSpotForecast, DetailedSpotForecast, NextSwellRecommendation, User
 
 from app.core.rate_limit import (
     RateLimitRule,
@@ -58,7 +58,7 @@ def get_surf_window(spot_id: str, request: Request):
     return store.get_surf_window(spot_id)
 
 
-@router.get("/next-swell")
+@router.get("/next-swell", response_model=NextSwellRecommendation)
 def get_next_swell(request: Request):
     _limit_forecast_request(request, "next-swell", limit=30)
     return store.get_next_swell()

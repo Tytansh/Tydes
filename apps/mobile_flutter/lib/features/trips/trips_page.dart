@@ -419,7 +419,7 @@ class _SwellWatchCardState extends State<SwellWatchCard> {
       padding: const EdgeInsets.all(18),
       decoration: BoxDecoration(
         gradient: const LinearGradient(
-          colors: [Color(0xFF073E59), Color(0xFF087E7A), Color(0xFF35B6A5)],
+          colors: [Color(0xFF073E59), Color(0xFF087E7A), Color(0xFF0D6866)],
           begin: Alignment.topLeft,
           end: Alignment.bottomRight,
         ),
