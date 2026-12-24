@@ -4,7 +4,30 @@ Status: archived and exported locally; **not uploaded to Apple** and not availab
 in TestFlight. No App Review submission, tester invitations, public beta link,
 new credential, subscription, or paid service was created.
 
-## Current candidate — build 4
+## Current candidate — build 5
+
+Build 5 adds protected photo/video attachments to Community → Uluwatu → Chat,
+including captions, attachment-only messages and scoped retries. Source:
+`b7efbdeb34d7c27742e0748afacc69e9cfe4a6b4`. Existing media provider gates,
+quotas, delivery cutoff and push activation settings are unchanged.
+
+- Preserved at `output/releases/tydes-1.0.0-build5-b7efbde/` (IPA, archive,
+  export options and distribution summary). IPA SHA-256:
+  `ed86ffa4cff8fcb98ea08b5a2e62eb8d4c3aad772965048dae108bd883a812ee`.
+- Xcode 26.3 / iPhoneOS 26.2; version 1.0.0 build 5; existing bundle/team.
+- Export metadata preflight passed; local `codesign --verify --deep --strict`
+  passed on the exported app using normal Mac trust services. These are not
+  Apple's online validation or acceptance. Export compliance remains unanswered.
+- [Full CI](https://github.com/Tytansh/Tydes/actions/runs/51566600821) passed:
+  1,714 backend tests (3 skipped), 1,389 Flutter tests, analysis and web size
+  checks, plus the isolated 1,000-account workload. Database tests include atomic
+  attachment claim/message rollback, concurrent retries and deletion cleanup.
+- The matching debug simulator build compiled and was installed. No signed-in
+  visual check or live community-media upload was performed. The physical iPhone
+  was unavailable; build 5 has not been installed there or uploaded to Apple.
+- The Apple sign-in/upload blocker below still applies. Native push remains off.
+
+## Previous candidate — build 4
 
 Build 4 includes the staged event-chat push/read-acknowledgement work, with native
 push still disabled and no group-delivery activation. Its archive, hash and
@@ -87,7 +110,7 @@ Apple authentication to continue.
 After the owner signs into the existing developer account:
 
 1. Verify the existing TYDES App Store Connect record and uploaded build numbers.
-   Build 4 is a local candidate, not verified unique against Apple's account.
+   Build 5 is a local candidate, not verified unique against Apple's account.
 2. Open the preserved archive in Xcode Organizer, run Apple's validation and
    upload to the existing app. Do not submit for public App Review or enable
    external testing without the owner's direction.

@@ -115,8 +115,13 @@ access or safety guarantees are provided. Sources and caveats live on each card.
 ownership, moderation, rate limits, blocks, idempotency, retention and concurrent
 local writes. `test_community_postgres.py` uses only TYDES_TEST_POSTGRES_URL and an
 isolated disposable schema for real SQL, locking, blocks and account cascades.
+`test_community_media.py` uses fake private providers to verify photo/video
+commit, retries, caption/attachment binding, membership, two-way blocks, expiry,
+moderation, wrong-scope rejection and cleanup. Real SQL tests also verify atomic
+claims, forced rollback after claiming, concurrent retries and deletion cleanup.
 `community_test.dart` checks WITA/date overrides, phone/desktop layouts, lazy
-travel loading, consent, failed-send retries and old-account response rejection.
+travel loading, consent, failed-send retries, community media scope, attachment-only
+payloads, removal on leave and old-account response rejection.
 The existing navigation tests now include Community at accessibility text sizes.
 
 Community (including the retained Travel code) is deferred on web; initial JS
