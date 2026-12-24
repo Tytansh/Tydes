@@ -73,6 +73,13 @@ readiness. Keep notification-tap routing parked as requested; it is not fixed.
   ranking thresholds, curated destinations, TTLs and five-worker concurrency
   remain unchanged. An empty catalogue now returns unavailable rather than
   constructing a zero-worker executor. Broader store decomposition remains open.
+  Source `b5eb148` passed [full release CI](https://github.com/Tytansh/Tydes/actions/runs/51579579918):
+  1,762 backend tests (3 skipped), Flutter checks/build budgets, the synthetic
+  restore drill and isolated alert workloads. The 26 new focused tests cover
+  ranking/output parity, TTL boundaries, failure isolation, bounded concurrency
+  and importing the component without initializing a store or provider client.
+  No authentication, transaction, quota or notification-delivery change was made;
+  no client binary change or new physical-device verification is claimed.
 
 ### Reproduce the capacity assessment safely
 
