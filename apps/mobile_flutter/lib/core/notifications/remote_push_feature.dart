@@ -155,7 +155,7 @@ class RemotePushController extends ChangeNotifier implements RemotePushRuntime {
       'event': 'event joins',
       'comment': 'comments',
       'reply': 'replies',
-      'message': 'direct messages',
+      'message': 'messages',
     };
     return labels.entries
         .where((entry) => config.socialActivities.contains(entry.key))

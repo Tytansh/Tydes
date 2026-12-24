@@ -75,6 +75,11 @@ class SocialPushRepository:
 
     def _ensure_schema(self) -> None:
         with self._connect() as connection:
+            from app.core.event_chat_push import ensure_read_schema
+            ensure_read_schema(connection)
+            connection.execute("""CREATE INDEX IF NOT EXISTS social_notifications_chat_source_idx
+                ON social_notifications(recipient_user_id,(payload->>'post_id'),(payload->>'source_message_id'))
+                WHERE payload->>'type'='message'""")
             connection.execute("""CREATE TABLE IF NOT EXISTS social_push_deliveries(
                 id TEXT PRIMARY KEY,
                 notification_id TEXT NOT NULL REFERENCES social_notifications(id) ON DELETE CASCADE,
@@ -95,6 +100,8 @@ class SocialPushRepository:
             return 0
         scope = "" if allowed is None else " AND notification.recipient_user_id=ANY(%s)"
         now = datetime.now(timezone.utc)
+        from app.core.event_chat_push import materialize as materialize_event_chat
+        materialize_event_chat(self, now=now, floor=_source_floor(now), allowed=allowed, limit=limit)
         with self._connect() as connection:
             rows = connection.execute("""SELECT notification.id,notification.created_at,
                     registration.id AS registration_id,registration.revision
@@ -181,6 +188,9 @@ class SocialPushRepository:
         payload["_push_actor_handle"] = actor_user.handle
         payload["_push_subject"] = "post"
         if source.type == "message":
+            if source.post_id is not None:
+                from app.core.event_chat_push import eligible
+                return eligible(self, connection, source)
             if os.getenv("SOCIAL_DM_PUSH_ENABLED", "false").lower() != "true":
                 return False
             return bool(connection.execute("""SELECT 1 FROM direct_messages m

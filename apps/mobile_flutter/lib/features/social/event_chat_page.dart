@@ -35,6 +35,8 @@ class _EventChatPageState extends ConsumerState<EventChatPage>
   bool _foreground = true;
   bool _loadingRequest = false;
   bool _settingsLoaded = false;
+  bool _reading = false;
+  String? _readMessageId;
   bool _leftConfirmed = false;
   int _revision = 0;
   DirectMessageSession? _session;
@@ -49,6 +51,7 @@ class _EventChatPageState extends ConsumerState<EventChatPage>
   void initState() {
     super.initState();
     WidgetsBinding.instance.addObserver(this);
+    _scrollController.addListener(_markVisibleRead);
     WidgetsBinding.instance.addPostFrameCallback((_) {
       if (mounted) _load(initial: true);
     });
@@ -142,6 +145,7 @@ class _EventChatPageState extends ConsumerState<EventChatPage>
           _error == null &&
           _viewerId == owner.id &&
           _sameEventMessages(_messages, messages)) {
+        unawaited(_markVisibleRead());
         return;
       }
       setState(() {
@@ -155,6 +159,9 @@ class _EventChatPageState extends ConsumerState<EventChatPage>
       });
       if (!initial) ref.read(eventChatInboxRevisionProvider.notifier).state++;
       if (initial) _scrollToBottom();
+      WidgetsBinding.instance.addPostFrameCallback(
+        (_) => unawaited(_markVisibleRead()),
+      );
     } catch (error) {
       if (_eventChatLeftError(error)) {
         await _handleServerLeft();
@@ -294,6 +301,46 @@ class _EventChatPageState extends ConsumerState<EventChatPage>
         curve: Curves.easeOut,
       );
     });
+  }
+
+  Future<void> _markVisibleRead() async {
+    final session = _session;
+    final lifecycle = WidgetsBinding.instance.lifecycleState;
+    if (lifecycle != null && lifecycle != AppLifecycleState.resumed) return;
+    if (_reading ||
+        !_visible ||
+        _leftConfirmed ||
+        _messages.isEmpty ||
+        session == null ||
+        !_scrollController.hasClients ||
+        _scrollController.position.extentAfter > 0.5 ||
+        ref.read(eventChatControlsProvider).pending.contains(widget.postId) ||
+        ref.read(eventChatControlsProvider).settings[widget.postId]?.left ==
+            true) {
+      return;
+    }
+    final id = _messages.last.id;
+    if (_readMessageId == id) return;
+    _reading = true;
+    try {
+      await session.ensureCurrent();
+      if (!_visible) return;
+      final result = await session.postMap(
+        '/social/posts/${Uri.encodeComponent(widget.postId)}/chat/read',
+        {'last_message_id': id},
+      );
+      if (_visible &&
+          result['user_id'] == _viewerId &&
+          result['post_id'] == widget.postId &&
+          result['last_message_id'] == id) {
+        _readMessageId = id;
+      }
+    } catch (_) {
+      // Reading is best effort and must not break chat or an older API rollout.
+      // A later visible refresh retries, using the captured account session.
+    } finally {
+      _reading = false;
+    }
   }
 
   @override

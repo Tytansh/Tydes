@@ -468,6 +468,23 @@ def list_event_chat(post_id: str, _user=Depends(require_authenticated_user)):
     return messages
 
 
+class EventChatReadRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    last_message_id: str = Field(min_length=1, max_length=160, pattern=r"^[A-Za-z0-9_-]+$")
+
+
+@router.post("/posts/{post_id}/chat/read")
+def mark_event_chat_read(post_id: str, payload: EventChatReadRequest, response: Response,
+                         user=Depends(require_authenticated_user)):
+    _limit_user_action(user.id, "event-chat-read", 120)
+    if not store.can_access_event_chat(post_id):
+        raise _event_chat_forbidden(post_id)
+    if not store.mark_event_chat_read(post_id, payload.last_message_id):
+        raise HTTPException(status_code=404, detail="Message not found in this event chat.")
+    response.headers["Cache-Control"] = "private, no-store"
+    return {"user_id": user.id, "post_id": post_id, "last_message_id": payload.last_message_id}
+
+
 def _event_chat_forbidden(post_id: str) -> HTTPException:
     settings = store.get_event_chat_settings(post_id)
     if settings is not None and settings["left"]:

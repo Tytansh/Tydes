@@ -194,6 +194,7 @@ class DemoStore:
         self.rsvp_user_ids_by_post: dict[str, set[str]] = {}
         self.event_chat_messages: list[EventChatMessage] = []
         self.event_chat_preferences: dict[str, dict[str, dict[str, bool]]] = {}
+        self.event_chat_reads: dict[str, dict[str, tuple[datetime, str]]] = {}
         self.followed_user_ids: set[str] = set()
         self.follower_user_ids: set[str] = set()
         self.blocked_user_ids: set[str] = set()
@@ -543,6 +544,7 @@ class DemoStore:
             if email != normalized_email
         }
         self.event_chat_preferences.pop(user_id, None)
+        self.event_chat_reads.pop(user_id, None)
         return self.logout()
 
     def request_password_reset(self, email: str) -> dict[str, object]:
@@ -2322,6 +2324,11 @@ class DemoStore:
             for owner, events in self.event_chat_preferences.items()
             if any(event_id != post_id for event_id in events)
         }
+        self.event_chat_reads = {
+            owner: {event_id: marker for event_id, marker in events.items() if event_id != post_id}
+            for owner, events in self.event_chat_reads.items()
+            if any(event_id != post_id for event_id in events)
+        }
         self.liked_comment_ids.difference_update(removed_comment_ids)
         self._save_state()
         return post
@@ -2689,6 +2696,37 @@ class DemoStore:
                 self.event_chat_messages.remove(message)
                 raise
             return message
+
+    def mark_event_chat_read(self, post_id: str, message_id: str) -> bool:
+        if not self.can_access_event_chat(post_id):
+            return False
+        if self.postgres_social is not None:
+            return self.postgres_social.mark_event_chat_read(self.user.id, post_id, message_id)
+        with self._state_lock:
+            message = next((m for m in self.event_chat_messages if m.post_id == post_id and m.id == message_id), None)
+            if message is None:
+                return False
+            marker = (message.created_at, message.id)
+            previous = self.event_chat_reads.get(self.user.id, {}).get(post_id)
+            if previous is not None and previous >= marker:
+                return True
+            old_reads = {owner: dict(events) for owner, events in self.event_chat_reads.items()}
+            old_notices = self.social_notifications
+            read_ids = {m.id for m in self.event_chat_messages if m.post_id == post_id
+                        and (m.created_at, m.id) <= marker}
+            self.event_chat_reads.setdefault(self.user.id, {})[post_id] = marker
+            self.social_notifications = [
+                n.model_copy(update={"read_at": datetime.now(timezone.utc)})
+                if n.recipient_user_id == self.user.id and n.type == "message" and n.post_id == post_id
+                and n.source_message_id in read_ids and n.read_at is None else n
+                for n in self.social_notifications
+            ]
+            try:
+                self._save_state()
+            except Exception:
+                self.event_chat_reads, self.social_notifications = old_reads, old_notices
+                raise
+            return True
 
     def event_attachment_message_exists(self, post_id: str, message_id: str, attachment_id: str) -> bool:
         if not self.can_access_event_chat(post_id):
@@ -3080,6 +3118,23 @@ class DemoStore:
             }
 
         notifications_data = data.get("social_notifications")
+        reads_data = data.get("event_chat_reads")
+        if isinstance(reads_data, dict):
+            self.event_chat_reads = {}
+            for owner, events in reads_data.items():
+                if not isinstance(owner, str) or not isinstance(events, dict):
+                    continue
+                for post_id, marker in events.items():
+                    if not isinstance(marker, dict) or self.get_post(post_id) is None:
+                        continue
+                    try:
+                        created = datetime.fromisoformat(marker["created_at"])
+                        identifier = marker["message_id"]
+                        if created.tzinfo is None or not isinstance(identifier, str):
+                            continue
+                    except (ValueError, TypeError, KeyError):
+                        continue
+                    self.event_chat_reads.setdefault(owner, {})[post_id] = (created, identifier)
         if isinstance(notifications_data, list):
             self.social_notifications = [
                 SocialNotification.model_validate(item)
@@ -3252,6 +3307,11 @@ class DemoStore:
             ],
             "event_chat_messages": [message.model_dump(mode="json") for message in self.event_chat_messages],
             "event_chat_preferences": self.event_chat_preferences,
+            "event_chat_reads": {
+                owner: {post_id: {"created_at": marker[0].isoformat(), "message_id": marker[1]}
+                        for post_id, marker in events.items()}
+                for owner, events in self.event_chat_reads.items()
+            },
             "social_notifications": [
                 notification.model_dump(mode="json")
                 for notification in self.social_notifications

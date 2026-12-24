@@ -72,6 +72,16 @@ class _Fixture {
             reads++;
             return body(rows);
           }
+          if (request.path == '/social/posts/$_eventId/chat/read') {
+            expect(request.method, 'POST');
+            final id = (request.data as Map)['last_message_id'] as String;
+            readAcks.add(id);
+            return body({
+              'user_id': 'owner',
+              'post_id': _eventId,
+              'last_message_id': id,
+            });
+          }
           if (request.path == '/messages/media/capabilities') {
             return body({'enabled': false});
           }
@@ -85,6 +95,7 @@ class _Fixture {
   late final DirectMessageApi api;
   var rows = <Map<String, dynamic>>[_message('first', 'First surf message')];
   int reads = 0;
+  final readAcks = <String>[];
 
   Future<void> mount(WidgetTester tester) async {
     tester.view.devicePixelRatio = 1;
@@ -121,6 +132,72 @@ class _Fixture {
 }
 
 void main() {
+  testWidgets(
+    'visible event chat acknowledges new messages once, not every poll',
+    (tester) async {
+      final fixture = _Fixture();
+      await fixture.mount(tester);
+      expect(fixture.readAcks, ['first']);
+      await fixture.poll(tester);
+      expect(fixture.readAcks, ['first']);
+      fixture.rows = [...fixture.rows, _message('second', 'Next surf message')];
+      await fixture.poll(tester);
+      expect(fixture.readAcks, ['first', 'second']);
+      await fixture.close(tester);
+    },
+  );
+
+  testWidgets('backgrounded event chat does not acknowledge unseen messages', (
+    tester,
+  ) async {
+    final fixture = _Fixture();
+    await fixture.mount(tester);
+    tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.inactive);
+    tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.hidden);
+    tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.paused);
+    fixture.rows = [...fixture.rows, _message('second', 'Next surf message')];
+    await tester.pump(const Duration(seconds: 6));
+    await tester.pumpAndSettle();
+    expect(fixture.readAcks, ['first']);
+    tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.hidden);
+    tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.inactive);
+    tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.resumed);
+    await tester.pump(const Duration(seconds: 5));
+    await tester.pumpAndSettle();
+    expect(find.text('Next surf message'), findsOneWidget);
+    await tester.pump();
+    expect(fixture.readAcks, ['first', 'second']);
+    await fixture.close(tester);
+  });
+
+  testWidgets(
+    'reading older messages does not mark the latest unseen message read',
+    (tester) async {
+      final fixture = _Fixture();
+      fixture.rows = List.generate(
+        40,
+        (i) => _message('message-$i', 'A surf message $i'),
+      );
+      await fixture.mount(tester);
+      expect(fixture.readAcks.last, 'message-39');
+      final scroll = tester.state<ScrollableState>(
+        find.byType(Scrollable).first,
+      );
+      scroll.position.jumpTo(0);
+      await tester.pumpAndSettle();
+      fixture.rows = [
+        ...fixture.rows,
+        _message('new-last', 'New unseen message'),
+      ];
+      await fixture.poll(tester);
+      expect(fixture.readAcks.last, 'message-39');
+      scroll.position.jumpTo(scroll.position.maxScrollExtent);
+      await tester.pumpAndSettle();
+      expect(fixture.readAcks.last, 'new-last');
+      await fixture.close(tester);
+    },
+  );
+
   testWidgets('event chat shows local day separators and message times', (
     tester,
   ) async {

@@ -952,6 +952,11 @@ class PostgresSocialRepository:
                 ) AS present""", (post_id, message_id, attachment_id)).fetchone()
         return bool(row and row["present"])
 
+    def mark_event_chat_read(self, user_id: str, post_id: str, message_id: str) -> bool:
+        from app.core.event_chat_push import mark_read
+        with self._connect() as connection, connection.transaction():
+            return mark_read(connection, user_id, post_id, message_id)
+
     def save_event_message(self, message: EventChatMessage, *, claim_attachment=None) -> EventChatMessage:
         with self._connect() as connection, connection.transaction():
             connection.execute("SELECT pg_advisory_xact_lock(hashtext(%s))", ("event-message:" + message.id,))
@@ -1228,6 +1233,7 @@ class PostgresSocialRepository:
                 "social_reposts",
                 "social_rsvps",
                 "social_event_chat_preferences",
+                "social_event_chat_reads",
             ):
                 connection.execute(
                     f"DELETE FROM {table} WHERE user_id = %s",
@@ -1270,7 +1276,7 @@ class PostgresSocialRepository:
         with self._connect() as connection, connection.transaction():
             from app.core.media_uploads import upload_ledger
             upload_ledger.queue_chat_scope_deletion("event", post_id, connection=connection)
-            for table in ("social_post_likes", "social_reposts", "social_rsvps", "social_event_chat_preferences"):
+            for table in ("social_post_likes", "social_reposts", "social_rsvps", "social_event_chat_preferences", "social_event_chat_reads"):
                 connection.execute(
                     f"DELETE FROM {table} WHERE post_id = %s",
                     (post_id,),
@@ -1404,6 +1410,8 @@ class PostgresSocialRepository:
                 "CREATE INDEX IF NOT EXISTS social_reposts_feed_cursor_idx ON social_reposts (user_id, created_at DESC, post_id DESC)"
             )
             self._create_user_post_table(connection, "social_rsvps")
+            from app.core.event_chat_push import ensure_read_schema
+            ensure_read_schema(connection)
             connection.execute(
                 """
                 CREATE TABLE IF NOT EXISTS social_event_chat_preferences (
@@ -1436,6 +1444,9 @@ class PostgresSocialRepository:
             )
             connection.execute(
                 "CREATE INDEX IF NOT EXISTS social_event_messages_user_idx ON social_event_messages (user_id)"
+            )
+            connection.execute(
+                "CREATE INDEX IF NOT EXISTS social_event_messages_push_cursor_idx ON social_event_messages (created_at,id)"
             )
             connection.execute(
                 """

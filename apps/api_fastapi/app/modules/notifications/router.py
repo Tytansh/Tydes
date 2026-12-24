@@ -21,6 +21,7 @@ from app.core.push_transport import (
 )
 from app.core.rate_limit import RateLimitRule, api_rate_limiter, client_rate_limit_key
 from app.core.social_push_repository import ACTIVITIES, social_push_enabled
+from app.core.event_chat_push import cutoff as event_chat_push_cutoff
 from app.core.store import store
 
 
@@ -111,7 +112,7 @@ def push_configuration(request: Request, response: Response, user: User = Depend
             pass
     return {
         "delivery_enabled": ready,
-        "social_activities": sorted(ACTIVITIES - ({"message"} if os.getenv("SOCIAL_DM_PUSH_ENABLED", "false").lower() != "true" else set())) if social_ready else [],
+        "social_activities": sorted(ACTIVITIES - ({"message"} if os.getenv("SOCIAL_DM_PUSH_ENABLED", "false").lower() != "true" and event_chat_push_cutoff() is None else set())) if social_ready else [],
         "web": {"configured": web_ready, "public_key": public if web_ready else None},
         "apns": {"configured": apns_ready},
         "test_enabled": bool(available and web_ready and test_enabled_for(user.id)

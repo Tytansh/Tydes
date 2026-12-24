@@ -36,6 +36,8 @@ class LocalSqlConnection:
             CREATE TABLE social_event_chat_preferences (user_id TEXT, post_id TEXT,
                 muted BOOLEAN NOT NULL DEFAULT FALSE, left_chat BOOLEAN NOT NULL DEFAULT FALSE,
                 updated_at TEXT DEFAULT CURRENT_TIMESTAMP, PRIMARY KEY(user_id, post_id));
+            CREATE TABLE social_event_chat_reads (user_id TEXT,post_id TEXT,
+                message_created_at TEXT,message_id TEXT,PRIMARY KEY(user_id,post_id));
         """)
 
     def __enter__(self):

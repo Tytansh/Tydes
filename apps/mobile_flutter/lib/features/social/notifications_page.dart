@@ -419,7 +419,11 @@ void _openNotificationProfile(BuildContext context, _SocialNotification item) {
 
 void _openNotificationPost(BuildContext context, _SocialNotification item) {
   if (item.type == _NotificationType.message) {
-    context.push('/messages');
+    context.push(
+      item.postId == null
+          ? '/messages'
+          : '/event/${Uri.encodeComponent(item.postId!)}/chat',
+    );
     return;
   }
   if (item.postId != null) {
