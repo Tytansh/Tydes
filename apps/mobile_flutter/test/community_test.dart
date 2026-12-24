@@ -208,6 +208,37 @@ void main() {
   );
 
   for (final width in [320.0, 390.0, 1200.0]) {
+    testWidgets('Only Nightlife and Hostels filters at $width pixels', (
+      tester,
+    ) async {
+      await _showCommunity(tester, _Room(), width: width);
+      final nightlife = find.widgetWithText(ChoiceChip, 'Nightlife');
+      final hostels = find.widgetWithText(ChoiceChip, 'Hostels');
+      expect(find.byType(ChoiceChip), findsNWidgets(2));
+      expect(find.text('All'), findsNothing);
+      expect(tester.widget<ChoiceChip>(nightlife).selected, isTrue);
+      expect(tester.widget<ChoiceChip>(hostels).selected, isFalse);
+      expect(find.text('Motel Mexicola Uluwatu'), findsOneWidget);
+      expect(find.text('Mad Monkey Uluwatu'), findsNothing);
+
+      await tester.tap(hostels);
+      await tester.pumpAndSettle();
+      expect(tester.widget<ChoiceChip>(nightlife).selected, isFalse);
+      expect(tester.widget<ChoiceChip>(hostels).selected, isTrue);
+      expect(find.text('Motel Mexicola Uluwatu'), findsNothing);
+      expect(find.text('Mad Monkey Uluwatu'), findsWidgets);
+
+      // Tapping the selected choice cannot leave the calendar unfiltered.
+      await tester.tap(hostels);
+      await tester.pumpAndSettle();
+      expect(tester.widget<ChoiceChip>(hostels).selected, isTrue);
+      await tester.tap(nightlife);
+      await tester.pumpAndSettle();
+      expect(tester.widget<ChoiceChip>(nightlife).selected, isTrue);
+      expect(find.text('Mad Monkey Uluwatu'), findsNothing);
+      expect(tester.takeException(), isNull);
+    });
+
     testWidgets('Community guide, explore and travel fit $width pixels', (
       tester,
     ) async {

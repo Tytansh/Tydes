@@ -49,7 +49,7 @@ class CommunityCalendar extends StatefulWidget {
 
 class _CommunityCalendarState extends State<CommunityCalendar> {
   int _week = 0;
-  String _category = 'All';
+  String _category = 'Nightlife';
 
   @override
   Widget build(BuildContext context) {
@@ -66,7 +66,7 @@ class _CommunityCalendarState extends State<CommunityCalendar> {
           (v['recommended_days'] as List? ?? const []).isEmpty &&
           (v['nights'] as List).isEmpty &&
           (v['overrides'] as List? ?? const []).isEmpty &&
-          (_category == 'All' || v['category'] == _category),
+          v['category'] == _category,
     );
     return RefreshIndicator(
       onRefresh: widget.onRefresh,
@@ -156,8 +156,8 @@ class _CommunityCalendarState extends State<CommunityCalendar> {
             runSpacing: 4,
             crossAxisAlignment: WrapCrossAlignment.center,
             children: [
-              for (final category in ['All', 'Nightlife', 'Hostel'])
-                FilterChip(
+              for (final category in ['Nightlife', 'Hostel'])
+                ChoiceChip(
                   label: Text(category == 'Hostel' ? 'Hostels' : category),
                   selected: _category == category,
                   onSelected: (_) => setState(() => _category = category),
@@ -186,11 +186,10 @@ class _CommunityCalendarState extends State<CommunityCalendar> {
             Builder(
               builder: (context) {
                 final date = monday.add(Duration(days: day));
-                final rows = guideRows(guide, date)
-                    .where(
-                      (r) => _category == 'All' || r['category'] == _category,
-                    )
-                    .toList();
+                final rows = guideRows(
+                  guide,
+                  date,
+                ).where((r) => r['category'] == _category).toList();
                 final today = communityDate(date) == communityDate(now);
                 return _DayCard(
                   date: date,
@@ -200,7 +199,7 @@ class _CommunityCalendarState extends State<CommunityCalendar> {
                 );
               },
             ),
-          if (_category != 'Nightlife') ...[
+          if (_category == 'Hostel') ...[
             const SizedBox(height: 8),
             Text(
               'Hostels & surf stays',
