@@ -2,12 +2,13 @@
 
 Use this as the working launch list before TestFlight and App Store review.
 
-Latest distribution preparation (December 24, 2026): TYDES 1.0.0 build 3 was
+Latest distribution preparation (December 24, 2026): TYDES 1.0.0 build 5 was
 archived with Xcode 26.3 / iPhoneOS 26.2 and exported with the existing Apple
 Distribution identity. The package is preserved locally, **not uploaded**;
-Xcode's missing Apple-account sign-in blocks upload. Build 3 removes the broad
-insecure-networking exception; local nested signature verification and the new
-read-only metadata preflight passed. Device network/media retesting remains.
+Xcode's missing Apple-account sign-in blocks upload. Build 5 includes protected
+Community chat photos/videos and the earlier transport hardening; local nested
+signature verification and metadata preflight passed. Device network/media
+retesting remains; the phone was unavailable during the latest installation check.
 See
 [artifact details and resume steps](testflight-preparation.md). The older
 simulator baseline below is historical, not the latest native SDK/build status.
@@ -56,6 +57,9 @@ readiness. Keep notification-tap routing parked as requested; it is not fixed.
 - [ ] **Recovery:** verify production backup policy and retention, then restore
   a backup into an isolated destination and record integrity/recovery results.
   No production restore or customer-data export is authorized by this list.
+  The [synthetic recovery drill](recovery-drill.md) exercises real app schemas
+  using only freshly created disposable databases. It does not clear production
+  backup, persistent-disk or external media recovery requirements.
 - [ ] **Billing/review:** genuine App Store sandbox purchase/restore/lifecycle
   and cross-device checks; recheck RevenueCat sandbox access restrictions.
 - [ ] **Maintainability:** extract tightly scoped responsibilities from the
