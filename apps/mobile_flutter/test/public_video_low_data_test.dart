@@ -1,3 +1,5 @@
+import 'dart:async';
+
 import 'package:dio/dio.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:mobile_flutter/core/media/public_video_low_data.dart';
@@ -14,6 +16,56 @@ const manifest = '''#EXTM3U
 ''';
 
 void main() {
+  test(
+    'transient lookup failure retries after cooldown, success stays cached',
+    () async {
+      var now = DateTime.utc(2026, 12, 24);
+      final cache = FeedVideoLookupCache(now: () => now);
+      var calls = 0;
+      Future<String?> load() async => ++calls == 1 ? null : 'verified-variant';
+      expect(await cache.resolve('clip', load), isNull);
+      now = now.add(const Duration(seconds: 29));
+      expect(await cache.resolve('clip', load), isNull);
+      expect(calls, 1);
+      now = now.add(const Duration(seconds: 1));
+      expect(await cache.resolve('clip', load), 'verified-variant');
+      now = now.add(const Duration(hours: 1));
+      expect(await cache.resolve('clip', load), 'verified-variant');
+      expect(calls, 2);
+    },
+  );
+  test(
+    'pending lookups coalesce and cooldown starts after completion',
+    () async {
+      var now = DateTime.utc(2026, 12, 24);
+      final cache = FeedVideoLookupCache(now: () => now);
+      final pending = Completer<String?>();
+      final first = cache.resolve('clip', () => pending.future);
+      now = now.add(const Duration(minutes: 1));
+      final second = cache.resolve(
+        'clip',
+        () async => fail('duplicate lookup'),
+      );
+      expect(identical(first, second), isTrue);
+      pending.complete(null);
+      await first;
+      expect(
+        await cache.resolve('clip', () async => fail('retry too early')),
+        isNull,
+      );
+    },
+  );
+  test('metadata cache remains bounded to 32 entries', () async {
+    final cache = FeedVideoLookupCache();
+    for (var i = 0; i < 33; i++) {
+      await cache.resolve('$i', () async => '$i');
+    }
+    expect(await cache.resolve('0', () async => 'reloaded'), 'reloaded');
+    expect(
+      await cache.resolve('32', () async => fail('recent entry evicted')),
+      '32',
+    );
+  });
   test('chooses the actually advertised lowest bandwidth, not first entry', () {
     expect(
       lowestFeedVideoVariant(Uri.parse(master), manifest).toString(),

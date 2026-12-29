@@ -7,7 +7,47 @@ import 'video_playback_sources.dart';
 
 // Only the public feed library is eligible. Never rewrite private/signed media.
 const publicFeedVideoHost = 'vz-4521d531-edd.b-cdn.net';
-final _cache = <String, Future<String?>>{};
+final _cache = FeedVideoLookupCache();
+
+/// Bounded public metadata cache. Transient failure must not poison a session.
+class FeedVideoLookupCache {
+  FeedVideoLookupCache({DateTime Function()? now}) : _now = now ?? DateTime.now;
+
+  final DateTime Function() _now;
+  final _entries = <String, _LookupEntry>{};
+
+  Future<String?> resolve(String key, Future<String?> Function() load) {
+    final cached = _entries[key];
+    if (cached != null &&
+        (cached.retryAt == null || _now().isBefore(cached.retryAt!))) {
+      return cached.result;
+    }
+    _entries.remove(key);
+    if (_entries.length >= 32) _entries.remove(_entries.keys.first);
+    final entry = _LookupEntry();
+    _entries[key] = entry;
+    entry.result = Future.sync(load).then(
+      (value) {
+        if (value == null) {
+          entry.retryAt = _now().add(const Duration(seconds: 30));
+        }
+        return value;
+      },
+      onError: (Object error, StackTrace stack) {
+        if (identical(_entries[key], entry)) {
+          _entries.remove(key);
+        }
+        Error.throwWithStackTrace(error, stack);
+      },
+    );
+    return entry.result;
+  }
+}
+
+class _LookupEntry {
+  late final Future<String?> result;
+  DateTime? retryAt;
+}
 
 Uri? publicFeedVideoMaster(String source) {
   final uri = Uri.tryParse(source);
@@ -73,18 +113,9 @@ Future<String?> lowerBandwidthFeedSource(
   final master = publicFeedVideoMaster(source);
   if (master == null) return Future.value(null);
   final key = '${supportsHls ? 'hls' : 'mp4'}:$master';
-  if (client == null && _cache.containsKey(key)) return _cache[key]!;
-  final request = _resolve(
-    master,
-    isWeb: isWeb,
-    supportsHls: supportsHls,
-    client: client,
-  );
-  if (client == null) {
-    if (_cache.length >= 32) _cache.remove(_cache.keys.first);
-    _cache[key] = request;
-  }
-  return request;
+  Future<String?> load() =>
+      _resolve(master, isWeb: isWeb, supportsHls: supportsHls, client: client);
+  return client == null ? _cache.resolve(key, load) : load();
 }
 
 Future<String?> _resolve(

@@ -1,5 +1,23 @@
 # Production Map Provider
 
+## Extended audit follow-up
+
+Current source uses `NetworkTileProvider()` with flutter_map 8.2.2. Inspection
+of the installed dependency confirms built-in native caching is the default,
+and `abortObsoleteRequests` defaults true. Do not add a second tile cache based
+on an assumption that native caching is missing. Both map paths share the
+configured attribution and app identifier. No provider key or subscription was
+created, and no tiles were downloaded for this audit.
+
+The [OSMF tile policy](https://operations.osmfoundation.org/policies/tiles/)
+requires visible attribution, identifiable native requests, an accurate browser
+Referer and compliant caching. Bulk/offline prefetch is prohibited; availability
+is best-effort without an SLA. Source inspection alone does not establish the
+actual headers sent by a released app. Therefore production-provider readiness
+is still open: verify outgoing native/browser headers, cache behaviour and
+expected traffic, then document the provider decision. No paid provider or plan
+was selected automatically.
+
 Tydes can swap map tile providers at build time with Flutter `--dart-define`
 values. Do not ship production App Store/TestFlight builds using the default
 public OpenStreetMap tile server unless we have confirmed the usage policy is

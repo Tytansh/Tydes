@@ -4,7 +4,21 @@ Status: archived and exported locally; **not uploaded to Apple** and not availab
 in TestFlight. No App Review submission, tester invitations, public beta link,
 new credential, subscription, or paid service was created.
 
-## Current candidate — build 7
+## Preserved candidate — build 8
+
+Source `102e66a` was exported as version 1.0.0 build 8 with Xcode 26.3 /
+iPhoneOS 26.2, using the existing bundle/team and Apple Distribution identity.
+It includes shared profile-directory reuse and the existing photo permission
+copy. Package preflight and exported app nested signature checks passed; eight
+SDK manifests remain readable, first-party declaration review remains open and
+native APNs remains disabled. No Apple upload or physical-device install.
+
+Preserved at `output/releases/tydes-1.0.0-build8-102e66a/`, including IPA, archive,
+export options and distribution summary. IPA SHA-256:
+`bae9c77ed6596dbea86fff982c652a76fb385fec637af4399d7df2d6be2ffc0b`.
+The later transient-video lookup-cache change is **not** in this candidate.
+
+## Previous candidate — build 7
 
 Build 7 clarifies the existing photo-library explanation for photos/videos,
 posts/events/chats and profile images; it requests no new permissions. Source

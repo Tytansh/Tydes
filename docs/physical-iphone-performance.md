@@ -282,3 +282,17 @@ synthetic recovery and isolated shared-alert load checks. The earlier dispatched
 CI also reported a non-failing Node 20 action-runtime deprecation warning;
 updating the pinned checkout/setup actions remains maintenance work, not a
 reason to weaken the verification workflow.
+
+## Transient low-data lookup recovery
+
+Found a separate retry defect: a failed public lighter-rendition metadata lookup
+was retained as a null result for the full app session. The bounded 32-entry
+cache now coalesces in-flight requests, retains successful advertised/verified
+sources and retries failed lookups when requested after a 30-second cooldown.
+The cooldown starts on completion, not request start. This is not a polling
+timer or an automatic playback restart: a later playback attempt can resolve
+metadata again instead of inheriting permanent failure. Private/signed URLs,
+manifest bounds, lookup deadlines and MP4 verification are unchanged.
+Synthetic tests cover cooldown boundaries, delayed completion, coalescing and
+eviction. This fixes a recovery path; it does not establish faster first-frame
+delivery or solve the long-ocean-clip network/encoding bottleneck.
