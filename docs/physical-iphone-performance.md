@@ -296,3 +296,15 @@ manifest bounds, lookup deadlines and MP4 verification are unchanged.
 Synthetic tests cover cooldown boundaries, delayed completion, coalescing and
 eviction. This fixes a recovery path; it does not establish faster first-frame
 delivery or solve the long-ocean-clip network/encoding bottleneck.
+
+Source `a12ab00` passed 1,405 local Flutter tests and clean analysis. The clean
+web build passed unchanged raw/gzip limits (4,596,955 / 1,312,593 bytes). Sites
+version 171, commit `70c9956627aa11c70d2f82f53de8b056bbf1ef67`, deployment
+`appgdep_6b3395ed34548191ac071fa244a980c5` succeeded with the existing public
+audience/domain. Signed iPhone candidate 9 contains the same recovery code;
+package preflight and exported nested signature verification passed. Browser
+automation was unavailable, so no signed-in visual or live poor-network playback
+verification is claimed. Exact source CI `52508304351` passed both jobs and all
+release gates. A phone install of the development-signed optimized archive was
+attempted but failed due to an interrupted CoreDevice connection; installation
+is not confirmed and no subsequent phone interaction was assumed.

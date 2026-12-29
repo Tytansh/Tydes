@@ -14,6 +14,15 @@ See
 [artifact details and resume steps](testflight-preparation.md). The older
 simulator baseline below is historical, not the latest native SDK/build status.
 
+Latest extended batch: signed candidate 9 (`a12ab00`) is now preserved and passed
+package/signature checks; it adds profile-directory reuse and transient public
+video-lookup recovery. The latter is live on website version 171. Phone install
+was attempted but its remote connection was interrupted, so no phone update or
+performance verification is claimed. See the artifact details above for build 9.
+Source `a12ab00` passed both jobs of full release CI `52508304351`, including
+the refreshed action runtimes, PostgreSQL/recovery/load tests and all Flutter
+checks. This completes this release-verification batch, not the full audit.
+
 ## Code-audit follow-up — working status
 
 Recovered from the original comprehensive audit and checked against the shipped
@@ -112,6 +121,10 @@ separates already-fixed lazy rendering from remaining measurements.
   `contents: read`. No test, dependency audit, backup drill or size gate was
   removed. New workflow-contract tests protect those properties. Execution
   on GitHub remains the compatibility check, not merely YAML parsing.
+  Exact source `102e66a` passed both jobs in run `52507370407`, including the
+  real PostgreSQL workload and all release gates. The forecast-preview extraction
+  is included in that passing source. Local backend verification: 1,640 passed,
+  138 skipped, with two upstream botocore deprecation warnings.
 - Privacy follow-up: inspected Foundation directory-lookup FFI and local
   compression source; see the inventory for evidence and remaining limits.
 - Physical-device, native APNs, group-chat delivery, Apple sandbox purchases,

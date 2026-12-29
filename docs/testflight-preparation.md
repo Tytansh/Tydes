@@ -4,6 +4,24 @@ Status: archived and exported locally; **not uploaded to Apple** and not availab
 in TestFlight. No App Review submission, tester invitations, public beta link,
 new credential, subscription, or paid service was created.
 
+## Current candidate — build 9
+
+Source `a12ab00`, version 1.0.0 build 9, includes transient lighter-video lookup
+recovery in addition to build 8's profile-directory reuse. Preserved at
+`output/releases/tydes-1.0.0-build9-a12ab00/` (IPA, archive, summary/export options).
+IPA SHA-256: `20bfabd96ea837bc2d2c07ae5aab620b71e872d22736c1017094c08e2da0924d`.
+Xcode 26.3 / iPhoneOS 26.2; existing team/bundle and distribution identity.
+Package metadata preflight and exported-app nested signature verification passed.
+No Apple online validation/upload or purchase test was performed. A development-
+signed optimized archive install was attempted on the paired iPhone, but CoreDevice
+failed with an interrupted remote connection (3002 / IXRemoteErrorDomain 6).
+Installation is not confirmed; the distribution IPA is preserved separately.
+Native push remains disabled; first-party privacy review remains open.
+Flutter analysis is clean, 1,405 local Flutter tests passed and the web release
+retains its unchanged download-size ceiling. Exact source CI run `52508304351`
+passed both API and Flutter jobs, including dependency, recovery, PostgreSQL/load,
+push/startup and web-size checks. These checks do not replace device/store tests.
+
 ## Preserved candidate — build 8
 
 Source `102e66a` was exported as version 1.0.0 build 8 with Xcode 26.3 /
