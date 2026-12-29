@@ -84,6 +84,17 @@ separates already-fixed lazy rendering from remaining measurements.
   ranking thresholds, curated destinations, TTLs and five-worker concurrency
   remain unchanged. An empty catalogue now returns unavailable rather than
   constructing a zero-worker executor. Broader store decomposition remains open.
+  Second bounded extraction: the cached free-preview transformation now lives in
+  `core/forecast_preview.py`. The store retains entitlement/provider/cache
+  decisions and delegates through its existing method. Characterization tests
+  cover height fallback/zero/rounding, the exact cleared fields and copy, unchanged
+  remaining fields, no mutation of cached models and import isolation from the
+  store/provider clients. This preserves the existing preview contract; it does
+  not claim to solve all forecast-access design or the broader module size.
+  Local validation: 45 focused tests passed; complete backend run 1,638 passed,
+  138 skipped (including environment-dependent database coverage), with two
+  existing botocore datetime deprecation warnings. No live provider requests or
+  production rollout were used as validation for this extraction.
   Source `b5eb148` passed [full release CI](https://github.com/Tytansh/Tydes/actions/runs/51579579918):
   1,762 backend tests (3 skipped), Flutter checks/build budgets, the synthetic
   restore drill and isolated alert workloads. The 26 new focused tests cover
