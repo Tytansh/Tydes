@@ -308,3 +308,9 @@ verification is claimed. Exact source CI `52508304351` passed both jobs and all
 release gates. A phone install of the development-signed optimized archive was
 attempted but failed due to an interrupted CoreDevice connection; installation
 is not confirmed and no subsequent phone interaction was assumed.
+
+Follow-up: a subsequent bounded retry confirmed installation on the paired
+iPhone from the preserved build 9 archive, without uninstalling/data clearing.
+No launch, chat inspection or interactive performance measurement was performed.
+This closes installation only. Main source `7a3c972` passed verification runs
+`52509408810` and `52509406946`.

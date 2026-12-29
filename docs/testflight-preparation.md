@@ -15,7 +15,11 @@ Package metadata preflight and exported-app nested signature verification passed
 No Apple online validation/upload or purchase test was performed. A development-
 signed optimized archive install was attempted on the paired iPhone, but CoreDevice
 failed with an interrupted remote connection (3002 / IXRemoteErrorDomain 6).
-Installation is not confirmed; the distribution IPA is preserved separately.
+The distribution IPA is preserved separately. A subsequent bounded retry
+confirmed installation of bundle `com.tytaneth.surftravel` from the preserved
+optimized build 9 archive. No uninstall/data clear, launch or performance
+measurement was used. This is development-signed archive installation, not
+TestFlight installation. Interactive and purchase-flow tests remain open.
 Native push remains disabled; first-party privacy review remains open.
 Flutter analysis is clean, 1,405 local Flutter tests passed and the web release
 retains its unchanged download-size ceiling. Exact source CI run `52508304351`

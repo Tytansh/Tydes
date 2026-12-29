@@ -23,6 +23,26 @@ Source `a12ab00` passed both jobs of full release CI `52508304351`, including
 the refreshed action runtimes, PostgreSQL/recovery/load tests and all Flutter
 checks. This completes this release-verification batch, not the full audit.
 
+A subsequent bounded retry confirmed build 9 archive installation on the paired
+iPhone without uninstall/data clearing. Interactive/device performance remains
+unverified. Main source `7a3c972` passed runs `52509408810` and `52509406946`.
+
+### Release sign-off blockers
+
+- Apple developer/App Store Connect dashboard access is unavailable through the
+  current tools. Local signing cannot establish upload, sandbox billing or APNs.
+- Render/provider dashboard access is unavailable through the current tools.
+  Live alert timing/backlog, backup/PITR coverage and external storage recovery
+  are not established by synthetic CI tests.
+- Customer-data restore needs explicit authorization and an isolated target;
+  a general finish request does not authorize production export/overwrite.
+- Interactive phone and notification receipt tests require controlled device
+  use and observable results, not idle CLI captures.
+- Owner facts about moderation operations, content rights, store disclosures
+  and commercial terms remain unresolved. Broader maintainability is ongoing.
+
+No unchecked release gate is marked complete merely to finish the checklist.
+
 ## Code-audit follow-up — working status
 
 Recovered from the original comprehensive audit and checked against the shipped
