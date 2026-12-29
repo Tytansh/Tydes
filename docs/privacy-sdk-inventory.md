@@ -71,6 +71,15 @@ static check with eight manifests; 15 package/review unit tests pass.
 
 ## Still required
 
+Follow-up source inspection: `path_provider_foundation` 2.6.0 uses Dart FFI
+bindings to Foundation directory lookup (`NSSearchPathForDirectoriesInDomains`)
+and local directory creation. This explains why there is no corresponding
+Objective-C/Swift plugin pod in the current lockfile; a missing pod name is not
+evidence that the dependency was omitted. The inspected compression plugin uses
+AVAsset/AVAssetExportSession and local file operations; targeted searches did not
+find timestamp/UserDefaults/system-uptime calls. Neither source check certifies
+all transitive binary behaviour or clears the remaining declaration review.
+
 - Reconcile provider retention, logging and deletion against actual configuration.
 - Review required-reason API usage across first-party/transitive code and the
   manifest-less compression plugin; validate the final binary with Apple's tools.

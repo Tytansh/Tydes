@@ -103,6 +103,24 @@ separates already-fixed lazy rendering from remaining measurements.
   No authentication, transaction, quota or notification-delivery change was made;
   no client binary change or new physical-device verification is claimed.
 
+### Extended Mac-only audit batch
+
+- CI runtime maintenance: official `actions/checkout` v7.0.1 and
+  `actions/setup-python` v7.1.0 were resolved to full commit pins and their
+  action metadata inspected for Node 24 and retained inputs. Both checkout
+  steps keep `persist-credentials: false`; workflow permissions remain
+  `contents: read`. No test, dependency audit, backup drill or size gate was
+  removed. New workflow-contract tests protect those properties. Execution
+  on GitHub remains the compatibility check, not merely YAML parsing.
+- Privacy follow-up: inspected Foundation directory-lookup FFI and local
+  compression source; see the inventory for evidence and remaining limits.
+- Physical-device, native APNs, group-chat delivery, Apple sandbox purchases,
+  production restore/retention and provider-commercial readiness remain open.
+  More code changes alone cannot supply those operational/device facts.
+
+Official action release references: [checkout v7.0.1](https://github.com/actions/checkout/releases/tag/v7.0.1),
+[setup-python v7.1.0](https://github.com/actions/setup-python/releases/tag/v7.1.0).
+
 ### Reproduce the capacity assessment safely
 
 From `apps/api_fastapi`, run:
