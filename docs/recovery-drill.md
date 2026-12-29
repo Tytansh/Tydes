@@ -62,8 +62,22 @@ The recovery item in the launch checklist remains open for that operational work
 
 ## Still required before production recovery is signed off
 
-- Read-only verification of the actual production database plan, backup/PITR
-  coverage, retention window, most recent successful backup and restore access.
+### Dashboard evidence supplied December 30, 2026
+
+Owner-provided Recovery-page screenshot identifies `tydes-postgres` on
+`Basic-256mb`. It shows Point-in-Time Recovery with a **past 3 days** window
+and an available Restore database control. The Export panel states logical
+exports are retained for **at least 7 days** and shows Create export; no completed
+export or successful export timestamp is visible. This supersedes the earlier
+lack of dashboard evidence for plan/window only. It does not prove a successful
+restore, continuous backup health, an existing downloadable export, or recovery
+of persistent-disk/R2/Bunny content. No export, restore, upgrade or credential
+sharing was requested/performed to obtain this screenshot.
+
+### Remaining operational checks
+
+- Verify the actual usable recovery range and most recent successful backup;
+  the plan and advertised 3-day PITR window now have dashboard evidence above.
 - Inventory of persistent-disk JSON state and separate R2/Bunny media. A
   PostgreSQL dump alone does not back up the content of those stores.
 - Explicit approval and an isolated destination for any real customer-data

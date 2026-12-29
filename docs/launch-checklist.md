@@ -97,8 +97,12 @@ separates already-fixed lazy rendering from remaining measurements.
   The [synthetic recovery drill](recovery-drill.md) exercises real app schemas
   using only freshly created disposable databases; full CI passed December 24
   (32 tables, 51 constraints and 81 indexes compared, cleanup confirmed).
-  Render was signed out, so live policy/retention could not be read. This does not clear production
-  backup, persistent-disk or external media recovery requirements.
+  The owner's December 30 Recovery-page screenshot now confirms `tydes-postgres`
+  Basic-256mb and an advertised 3-day PITR window; logical exports are advertised
+  as retained at least 7 days, but no completed export is visible. The earlier
+  signed-out dashboard blocker is partly superseded by this evidence. Usable
+  recovery points, actual restore/integrity and persistent-disk/external media
+  recovery remain unverified; the recovery checkbox stays open.
 - [ ] **Billing/review:** genuine App Store sandbox purchase/restore/lifecycle
   and cross-device checks; recheck RevenueCat sandbox access restrictions.
   The [review preparation packet](app-review-packet.md) contains current routes,
